@@ -217,6 +217,38 @@ summary = summarize_trajectory(
 write_scope_summaries(staging_dir, coverage, [(subject_id, prediction_time, sample, summary)], shard="0")
 ```
 
+### Accumulating inside the sampler
+
+`summarize_trajectory` needs every step's event probabilities on the host. A sampler can instead keep the
+summaries on its own device: the state is fixed-size (samples x events x boundaries) and each step is
+elementwise. Three implementations share one definition:
+
+| | Where it runs | Use it from |
+|---|---|---|
+| `ScopeAccumulator` | numpy, the reference | tests, CPU samplers |
+| `scope_torch.TorchScopeAccumulator` | the sampler's torch device | a Hugging Face `LogitsProcessor` or a custom decoding loop: `update_from_logits(rows, logits, tokens, step_hours)` each step, `finish(covered_hours)` once |
+| `scope_sglang` + `scope_sglang_processor.ScopeLogitProcessor` | SGLang's scheduler | `engine.async_generate(**scope_generate_kwargs(tokens, input_ids=..., max_new_tokens=...))`, then `summarize_sglang_output` per finished request |
+
+```python
+from meds_algorithm.estimators import EventTokenMap, write_scope_summaries_batch
+from meds_algorithm.estimators.scope_torch import TorchScopeAccumulator
+
+tokens = EventTokenMap.from_coverage(coverage, vocabulary)
+accumulator = TorchScopeAccumulator(coverage, rows=len(prompts), device="cuda", tokens=tokens)
+# in the decoding loop, for the rows still running:
+accumulator.update_from_logits(running_rows, logits, sampled_tokens, step_hours)
+# after generation:
+write_scope_summaries_batch(staging_dir, coverage, subject_ids=..., prediction_times=..., sample_indices=...,
+                            batch=accumulator.finish(covered_hours), shard="0")
+```
+
+The logits must be the ones the token is drawn from: temperature 1, no top-k/top-p truncation, no penalties.
+The SGLang processor returns K probabilities per generated token through SGLang's per-token
+`customized_info`, which relies on SGLang internals (checked at revision `ced8def`), and needs
+`ENGINE_FLAGS` (custom processors on, overlap scheduling off). A port to another backend is checked with
+`estimators.testing.assert_accumulator_matches_reference(make_accumulator, to_backend=...)`, which runs
+random batches with rows stopping at different steps through both and compares them.
+
 In `predict_zero_shot_materialized`, the task adapter maps the task to a `ScopeQuery`. It can still evaluate
 future criteria with ACES on each sample's codes and pass the accepted samples. For
 `mortality/in_icu/first_24h` (prediction 24 h after ICU admission, a gap to 48 h with no discharge or

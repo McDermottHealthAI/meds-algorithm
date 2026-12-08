@@ -187,7 +187,10 @@ def summarize_trajectory(
         raise ValueError("covered_hours must be nonnegative (math.inf for a naturally ended sample)")
 
     steps = probabilities.shape[0]
-    first_hit = np.where(hits.any(axis=0), hits.argmax(axis=0), -1).astype(np.int64)
+    if steps == 0:
+        first_hit = np.full(n_events, -1, dtype=np.int64)
+    else:
+        first_hit = np.where(hits.any(axis=0), hits.argmax(axis=0), -1).astype(np.int64)
     # Only steps up to and including an event's first occurrence count towards its sum.
     keep = (first_hit < 0) | (np.arange(steps)[:, None] <= first_hit[None, :])
     running = np.cumsum(np.where(keep, probabilities, 0.0), axis=0)
@@ -208,6 +211,171 @@ def summarize_trajectory(
         first_hit_step=first_hit.astype(np.int32),
         covered_hours=float(covered_hours),
     )
+
+
+@dataclass(frozen=True)
+class EventTokenMap:
+    """Which token ids make up each event, flattened for gather/scatter on any backend.
+
+    ``token_ids[i]`` belongs to event ``event_index[i]``; a token may appear under several events.
+    """
+
+    token_ids: tuple[int, ...]
+    event_index: tuple[int, ...]
+    n_events: int
+
+    @classmethod
+    def from_coverage(cls, coverage: ScopeCoverage, vocabulary: Mapping[str, int]) -> EventTokenMap:
+        token_ids, event_index = [], []
+        for k, ids in enumerate(coverage.token_ids_by_event(vocabulary)):
+            token_ids.extend(ids)
+            event_index.extend([k] * len(ids))
+        return cls(tuple(token_ids), tuple(event_index), len(coverage.events))
+
+    def sampled_events(self, tokens: Sequence[int] | np.ndarray) -> np.ndarray:
+        """``(steps, events)`` booleans: whether each sampled token belongs to each event."""
+        import numpy as np
+
+        tokens = np.asarray(tokens, dtype=np.int64).reshape(-1)
+        matches = tokens[:, None] == np.asarray(self.token_ids, dtype=np.int64)[None, :]
+        result = np.zeros((len(tokens), self.n_events), dtype=bool)
+        for column, event in enumerate(self.event_index):
+            result[:, event] |= matches[:, column]
+        return result
+
+
+@dataclass(frozen=True)
+class ScopeBatch:
+    """Summaries of ``R`` samples as arrays; row *r* is one ``TrajectorySummary``."""
+
+    cumulative: np.ndarray  # (R, K, B)
+    boundary_step: np.ndarray  # (R, B)
+    first_hit_step: np.ndarray  # (R, K)
+    covered_hours: np.ndarray  # (R,)
+
+    @classmethod
+    def from_summaries(cls, summaries: Sequence[TrajectorySummary]) -> ScopeBatch:
+        import numpy as np
+
+        return cls(
+            cumulative=np.stack([summary.cumulative for summary in summaries]),
+            boundary_step=np.stack([summary.boundary_step for summary in summaries]),
+            first_hit_step=np.stack([summary.first_hit_step for summary in summaries]),
+            covered_hours=np.asarray([summary.covered_hours for summary in summaries], dtype=np.float64),
+        )
+
+    def __len__(self) -> int:
+        return len(self.covered_hours)
+
+    def summary(self, row: int) -> TrajectorySummary:
+        return TrajectorySummary(
+            cumulative=self.cumulative[row],
+            boundary_step=self.boundary_step[row],
+            first_hit_step=self.first_hit_step[row],
+            covered_hours=float(self.covered_hours[row]),
+        )
+
+
+class ScopeAccumulator:
+    """Online, batched SCOPE summaries: the reference for accumulators that run inside a sampler.
+
+    Call ``update`` once per sampling step with the rows (samples) still running, then ``finish``. The
+    state is fixed-size (``rows x events x boundaries``) and every update is elementwise, so the same
+    algorithm runs on a GPU; ``scope_torch.TorchScopeAccumulator`` is the torch version, and
+    ``estimators.testing.assert_accumulator_matches_reference`` checks any port against this one.
+    Results equal ``summarize_trajectory`` on each finished row.
+    """
+
+    def __init__(self, coverage: ScopeCoverage, rows: int):
+        import numpy as np
+
+        self.coverage = coverage
+        n_events, n_boundaries = len(coverage.events), len(coverage.boundaries)
+        self._horizons = np.asarray(coverage.horizons_hours, dtype=np.float64)
+        self._end_events = np.asarray(
+            [coverage.event_names.index(name) for name in coverage.window_end_events], dtype=np.int64
+        )
+        self.running = np.zeros((rows, n_events))
+        self.hit = np.zeros((rows, n_events), dtype=bool)
+        self.first_hit_step = np.full((rows, n_events), -1, dtype=np.int64)
+        self.cumulative = np.zeros((rows, n_events, n_boundaries))
+        self.boundary_step = np.full((rows, n_boundaries), -1, dtype=np.int64)
+        self.steps = np.zeros(rows, dtype=np.int64)
+        self.last_hours = np.zeros(rows)
+
+    def update(
+        self,
+        rows: Sequence[int] | np.ndarray,
+        event_probabilities: np.ndarray,
+        sampled_events: np.ndarray,
+        step_hours: Sequence[float] | np.ndarray,
+    ) -> None:
+        """Account for one step of each of ``rows`` (unique row ids).
+
+        ``event_probabilities`` ``(n, K)``: the probability that this step emits each event, under the
+        distribution the token is drawn from. ``sampled_events`` ``(n, K)``: whether the drawn token belongs
+        to each event. ``step_hours`` ``(n,)``: time since the prediction time an event at this step carries.
+        """
+        import numpy as np
+
+        rows = np.asarray(rows, dtype=np.int64)
+        probabilities = np.asarray(event_probabilities, dtype=np.float64)
+        sampled = np.asarray(sampled_events, dtype=bool)
+        hours = np.asarray(step_hours, dtype=np.float64)
+        if len(np.unique(rows)) != len(rows):
+            raise ValueError("rows must be unique within one update")
+        if probabilities.shape != (len(rows), self.running.shape[1]) or sampled.shape != probabilities.shape:
+            raise ValueError("event_probabilities and sampled_events must have shape (rows, events)")
+        if hours.shape != (len(rows),) or (hours < self.last_hours[rows]).any():
+            raise ValueError("step_hours must give one nondecreasing time per row")
+        n_horizons, n_end = len(self._horizons), len(self._end_events)
+        step = self.steps[rows]
+
+        hit = self.hit[rows]
+        running = self.running[rows] + np.where(hit, 0.0, probabilities)
+        newly = sampled & ~hit
+        self.first_hit_step[rows] = np.where(newly, step[:, None], self.first_hit_step[rows])
+        self.hit[rows] = hit | sampled
+        self.running[rows] = running
+
+        cumulative, boundary = self.cumulative[rows], self.boundary_step[rows]
+        within = hours[:, None] <= self._horizons[None, :]
+        cumulative[:, :, :n_horizons] = np.where(
+            within[:, None, :], running[:, :, None], cumulative[:, :, :n_horizons]
+        )
+        boundary[:, :n_horizons] = np.where(within, step[:, None], boundary[:, :n_horizons])
+        closing = newly[:, self._end_events]
+        ends = slice(n_horizons, n_horizons + n_end)
+        cumulative[:, :, ends] = np.where(closing[:, None, :], running[:, :, None], cumulative[:, :, ends])
+        boundary[:, ends] = np.where(closing, step[:, None], boundary[:, ends])
+        self.cumulative[rows], self.boundary_step[rows] = cumulative, boundary
+        self.steps[rows] += 1
+        self.last_hours[rows] = hours
+
+    def finish(self, covered_hours: Sequence[float] | np.ndarray) -> ScopeBatch:
+        """Close every row: unhit window-ending events and the ``end`` boundary take the final sums."""
+        import numpy as np
+
+        covered = np.asarray(covered_hours, dtype=np.float64)
+        if covered.shape != self.steps.shape or np.isnan(covered).any() or (covered < 0).any():
+            raise ValueError("covered_hours must give one nonnegative value per row (inf if ended naturally)")
+        n_horizons, n_end = len(self._horizons), len(self._end_events)
+        last = self.steps - 1
+        cumulative, boundary = self.cumulative.copy(), self.boundary_step.copy()
+        ends = slice(n_horizons, n_horizons + n_end)
+        open_end = ~self.hit[:, self._end_events]
+        cumulative[:, :, ends] = np.where(
+            open_end[:, None, :], self.running[:, :, None], cumulative[:, :, ends]
+        )
+        boundary[:, ends] = np.where(open_end, last[:, None], boundary[:, ends])
+        cumulative[:, :, -1] = self.running
+        boundary[:, -1] = last
+        return ScopeBatch(
+            cumulative=cumulative.astype(np.float32),
+            boundary_step=boundary.astype(np.int32),
+            first_hit_step=self.first_hit_step.astype(np.int32),
+            covered_hours=covered,
+        )
 
 
 _UNBOUND = "???"
@@ -292,12 +460,53 @@ def write_scope_summaries(
 ) -> Path:
     """Write ``(subject_id, prediction_time, sample_index, summary)`` rows to ``scope_summaries/<shard>``.
 
+    Convenience over ``write_scope_summaries_batch`` for summaries made one sample at a time.
+    """
+    rows = list(rows)
+    if not rows:
+        raise ValueError("a summary shard needs at least one sample")
+    return write_scope_summaries_batch(
+        directory,
+        coverage,
+        subject_ids=[row[0] for row in rows],
+        prediction_times=[row[1] for row in rows],
+        sample_indices=[row[2] for row in rows],
+        batch=ScopeBatch.from_summaries([row[3] for row in rows]),
+        shard=shard,
+    )
+
+
+def write_scope_summaries_batch(
+    directory: Path | str,
+    coverage: ScopeCoverage,
+    *,
+    subject_ids: Sequence[int] | np.ndarray,
+    prediction_times: Sequence[datetime] | np.ndarray | pl.Series,
+    sample_indices: Sequence[int] | np.ndarray,
+    batch: ScopeBatch,
+    shard: str,
+) -> Path:
+    """Write a batch of summaries (one row per sample) to ``scope_summaries/<shard>.parquet``.
+
     ``directory`` is the trajectories artifact's staging directory. The coverage file is written once and
     every later shard must use the same coverage. Each event gets its own column, so a query reads only
     the events it uses.
     """
     import numpy as np
     import polars as pl
+
+    n_events, n_boundaries = len(coverage.events), len(coverage.boundaries)
+    rows = len(batch)
+    if rows == 0:
+        raise ValueError("a summary shard needs at least one sample")
+    if (
+        batch.cumulative.shape != (rows, n_events, n_boundaries)
+        or batch.boundary_step.shape != (rows, n_boundaries)
+        or batch.first_hit_step.shape != (rows, n_events)
+    ):
+        raise ValueError("summary shape does not match the declared coverage")
+    if not len(subject_ids) == len(prediction_times) == len(sample_indices) == rows:
+        raise ValueError("one subject_id, prediction_time and sample_index is needed per summary")
 
     root = Path(directory) / SUMMARY_DIRNAME
     root.mkdir(parents=True, exist_ok=True)
@@ -314,21 +523,14 @@ def write_scope_summaries(
         }
         coverage_path.write_text(json.dumps(envelope, sort_keys=True, indent=2), encoding="utf-8")
 
-    rows = list(rows)
-    if not rows:
-        raise ValueError("a summary shard needs at least one sample")
-    n_events, n_boundaries = len(coverage.events), len(coverage.boundaries)
-    for *_, summary in rows:
-        if summary.cumulative.shape != (n_events, n_boundaries):
-            raise ValueError("summary shape does not match the declared coverage")
-    cumulative = np.stack([row[3].cumulative for row in rows]).astype(np.float32)
+    cumulative = np.asarray(batch.cumulative, dtype=np.float32)
     data: dict[str, Any] = {
-        "subject_id": pl.Series([row[0] for row in rows], dtype=pl.Int64),
-        "prediction_time": pl.Series([row[1] for row in rows], dtype=pl.Datetime("us")),
-        SAMPLE_COLUMN: pl.Series([row[2] for row in rows], dtype=pl.Int32),
-        "covered_hours": pl.Series([row[3].covered_hours for row in rows], dtype=pl.Float64),
-        "first_hit_step": np.stack([row[3].first_hit_step for row in rows]),
-        "boundary_step": np.stack([row[3].boundary_step for row in rows]),
+        "subject_id": pl.Series(np.asarray(subject_ids)).cast(pl.Int64),
+        "prediction_time": pl.Series(prediction_times).cast(pl.Datetime("us")),
+        SAMPLE_COLUMN: pl.Series(np.asarray(sample_indices)).cast(pl.Int32),
+        "covered_hours": pl.Series(np.asarray(batch.covered_hours, dtype=np.float64)),
+        "first_hit_step": np.asarray(batch.first_hit_step, dtype=np.int32),
+        "boundary_step": np.asarray(batch.boundary_step, dtype=np.int32),
     }
     for k, name in enumerate(coverage.event_names):
         data[_cumulative_column(name)] = np.ascontiguousarray(cumulative[:, k, :])

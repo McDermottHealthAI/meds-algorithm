@@ -377,7 +377,7 @@ hand-maintained specification.
 | `AlgorithmRepository` | Profile-to-concrete-class association; fresh instance per dispatch, no duplicate step registry. |
 | `StepRunner` | Validate, call compatibility hook, stage/measure algorithm work, validate predictions, attach optional truth, save configuration/request and publish. Returns a typed artifact. |
 | `TaskSpec`, `RelaxationLedger` | Bind task-conditioned predictions and record semantic approximations. |
-| `meds_algorithm.estimators` (optional, `scope` extra) | SCOPE coverage (events expandable from ACES predicates), per-sample summaries written by `infer_trajectories`, and `ScopeSummaries` / `estimate_scope` for materialized prediction. |
+| `meds_algorithm.estimators` (optional, `scope` extra) | SCOPE coverage (events expandable from ACES predicates), summaries written by `infer_trajectories` (offline, or accumulated online by `ScopeAccumulator` and its torch and SGLang ports), and `ScopeSummaries` / `estimate_scope` for materialized prediction. |
 
 Concrete algorithm methods MUST write payloads only to the staging destination supplied by the runner and
 return `PayloadMetadata`. The runner alone writes `manifest.yaml`, `config.json`, `request.json` and

@@ -1,6 +1,9 @@
 """Optional estimators that zero-shot algorithms can share; each imports its data dependencies lazily."""
 
 from .scope import (
+    EventTokenMap,
+    ScopeAccumulator,
+    ScopeBatch,
     ScopeCoverage,
     ScopeCoverageError,
     ScopeEstimate,
@@ -13,9 +16,13 @@ from .scope import (
     read_scope_coverage,
     summarize_trajectory,
     write_scope_summaries,
+    write_scope_summaries_batch,
 )
 
 __all__ = [
+    "EventTokenMap",
+    "ScopeAccumulator",
+    "ScopeBatch",
     "ScopeCoverage",
     "ScopeCoverageError",
     "ScopeEstimate",
@@ -28,4 +35,5 @@ __all__ = [
     "read_scope_coverage",
     "summarize_trajectory",
     "write_scope_summaries",
+    "write_scope_summaries_batch",
 ]
