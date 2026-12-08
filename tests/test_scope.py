@@ -10,7 +10,9 @@ from meds_algorithm.estimators import (
     ScopeCoverageError,
     ScopeEvent,
     ScopeQuery,
+    ScopeSummaries,
     estimate_scope,
+    event_from_aces_predicate,
     summarize_trajectory,
     write_scope_summaries,
 )
@@ -87,6 +89,7 @@ def simulate(
             records.append((subject, TIME, sample, summary))
     write_scope_summaries(tmp_path, COVERAGE, records[: len(records) // 2], shard="0")
     write_scope_summaries(tmp_path, COVERAGE, records[len(records) // 2 :], shard="1")
+    return records
 
 
 def test_scope_is_unbiased_and_lower_variance_than_monte_carlo(tmp_path):
@@ -150,10 +153,10 @@ def test_shortened_horizon_and_criteria_conditioning_are_recorded(tmp_path):
         {
             "subject_id": [0] * 5 + [1] * 5,
             "prediction_time": [TIME] * 10,
-            "sample_index": list(range(5)) * 2,
+            "sample_index": list(range(5)) * 2,  # Int64, cast to the stored dtype
             "accepted": [True, False, True, False, True] * 2,
         }
-    ).with_columns(pl.col("sample_index").cast(pl.Int32))
+    )
     conditioned = estimate_scope(tmp_path, ScopeQuery("death", horizon_hours=1.0), accepted_samples=accepted)
     assert conditioned.predictions["n_samples"].to_list() == [3, 3]
     assert conditioned.ledger(task_exact=True).exact is False
@@ -182,3 +185,84 @@ def test_coverage_is_config_serializable_and_maps_codes_to_tokens():
         COVERAGE.token_ids_by_event({"MEDS_DEATH": 3})
     with pytest.raises(ValueError, match="increasing"):
         ScopeCoverage(events=COVERAGE.events, horizons_hours=(2.0, 1.0))
+
+
+def gap_accepted(records, hours):
+    """The task's gap criterion: neither death nor discharge at or before ``hours`` (one step per hour)."""
+    rows = [
+        (subject, time, sample, bool(((summary.first_hit_step < 0) | (summary.first_hit_step > hours)).all()))
+        for subject, time, sample, summary in records
+    ]
+    return pl.DataFrame(
+        rows, schema=["subject_id", "prediction_time", "sample_index", "accepted"], orient="row"
+    )
+
+
+def test_window_starting_after_the_prediction_time_matches_first_24h_layout(tmp_path):
+    """Like mortality/in_icu/first_24h: a gap with no death or discharge, then death before discharge."""
+    records = simulate(tmp_path, ended=True)
+    p_death, p_discharge = 0.04, 0.08
+    query = ScopeQuery("death", end_events=("discharge",), start_hours=2.0)
+    with pytest.raises(ScopeCoverageError, match="before the window start"):
+        estimate_scope(tmp_path, query)
+    estimate = estimate_scope(tmp_path, query, accepted_samples=gap_accepted(records, 2))
+    survive = 1 - p_death - p_discharge
+    truth = p_death * sum(survive**t for t in range(9))  # steps 3..11 after a clean gap (memoryless)
+    assert estimate.predictions["scope_mean"].mean() == pytest.approx(truth, abs=0.005)
+    assert estimate.predictions["mc_mean"].mean() == pytest.approx(truth, abs=0.02)
+    assert "(prediction_time + 2h, first of" in estimate.decoded_quantity()
+    with pytest.raises(ScopeCoverageError, match="window start"):
+        estimate_scope(tmp_path, ScopeQuery("death", start_hours=1.5, end_events=("discharge",)))
+
+
+def test_summaries_open_once_read_only_needed_events_and_accept_other_key_dtypes(tmp_path):
+    simulate(tmp_path, rows=3, samples=5)
+    index = pl.DataFrame(
+        {"subject_id": pl.Series([0, 2], dtype=pl.Int32), "prediction_time": [TIME, TIME]}
+    ).with_columns(pl.col("prediction_time").cast(pl.Datetime("ns")))
+    summaries = ScopeSummaries.open(tmp_path, events=["death"], index=index)
+    assert "cumulative__discharge" not in summaries.frame.columns
+    one = summaries.estimate(ScopeQuery("death", horizon_hours=1.0))
+    two = summaries.estimate(ScopeQuery("death", horizon_hours=2.0))
+    assert one.predictions.height == two.predictions.height == 2
+    assert (two.predictions["scope_mean"] >= one.predictions["scope_mean"]).all()
+    with pytest.raises(ScopeCoverageError, match="not loaded"):
+        summaries.estimate(ScopeQuery("discharge", horizon_hours=1.0))
+
+
+MEDS_DEV_PREDICATES = {
+    "icu_admission": {"code": {"regex": "^ICU_ADMISSION//"}},
+    "icu_discharge": {"code": "ICU_DISCHARGE//MICU"},
+    "death": {"code": {"regex": "MEDS_DEATH.*"}},
+    "discharge_or_death": {"expr": "or(icu_discharge, death)"},
+    "unbound": "???",
+    "low_sodium": {"code": "LAB//SODIUM", "value_max": 135},
+    "both": {"expr": "and(icu_discharge, death)"},
+}
+VOCABULARY = [
+    "MEDS_DEATH",
+    "MEDS_DEATH//CARDIAC",
+    "ICU_DISCHARGE//MICU",
+    "ICU_ADMISSION//MICU",
+    "LAB//SODIUM",
+]
+
+
+def test_aces_predicates_expand_to_events_like_aces_matches_codes():
+    assert event_from_aces_predicate("death", MEDS_DEV_PREDICATES, VOCABULARY).codes == (
+        "MEDS_DEATH",
+        "MEDS_DEATH//CARDIAC",
+    )
+    union = event_from_aces_predicate("discharge_or_death", MEDS_DEV_PREDICATES, VOCABULARY, name="end")
+    assert union.name == "end"
+    assert union.codes == ("ICU_DISCHARGE//MICU", "MEDS_DEATH", "MEDS_DEATH//CARDIAC")
+    for predicate, message in [
+        ("unbound", "unbound"),
+        ("low_sodium", "value_max"),
+        ("both", "conjunction"),
+        ("missing", "not defined"),
+    ]:
+        with pytest.raises(ScopeCoverageError, match=message):
+            event_from_aces_predicate(predicate, MEDS_DEV_PREDICATES, VOCABULARY)
+    with pytest.raises(ScopeCoverageError, match="matches no code"):
+        event_from_aces_predicate("icu_admission", MEDS_DEV_PREDICATES, ["MEDS_DEATH"])

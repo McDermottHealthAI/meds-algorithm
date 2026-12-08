@@ -186,6 +186,16 @@ before generation:
 For each sample, event and boundary, the summary keeps one running sum, so storage is about
 `events x (horizons + window-ending events + 1)` floats per sample, comparable to the generated codes.
 
+Events can be written by hand or expanded from the task library's ACES predicates, with ACES's matching
+rules (exact code, `any`, regex search, `or(...)`). Predicates that a code set cannot express (value bounds,
+`and(...)`, unbound `???`) raise:
+
+```python
+from meds_algorithm.estimators import event_from_aces_predicate
+
+death = event_from_aces_predicate("death", predicates, vocabulary)  # code: {regex: "MEDS_DEATH.*"}
+```
+
 ```python
 from meds_algorithm.estimators import ScopeCoverage, ScopeEvent, summarize_trajectory, write_scope_summaries
 
@@ -208,30 +218,40 @@ write_scope_summaries(staging_dir, coverage, [(subject_id, prediction_time, samp
 ```
 
 In `predict_zero_shot_materialized`, the task adapter maps the task to a `ScopeQuery`. It can still evaluate
-future criteria with ACES on each sample's codes and pass the accepted samples:
+future criteria with ACES on each sample's codes and pass the accepted samples. For
+`mortality/in_icu/first_24h` (prediction 24 h after ICU admission, a gap to 48 h with no discharge or
+death, then death before ICU discharge), the label window starts 24 h after the prediction time:
 
 ```python
 from meds_algorithm.estimators import ScopeQuery, estimate_scope
 
 estimate = estimate_scope(
     trajectories_dir,
-    ScopeQuery("death", end_events=("icu_discharge",)),
+    ScopeQuery("death", end_events=("icu_discharge",), start_hours=24.0),
     index=read_index(index_dir, splits),
-    accepted_samples=accepted,  # optional: samples whose future satisfied the task's criteria
+    accepted_samples=accepted,  # samples whose gap had no discharge or death
 )
 estimate.ledger(task_steps=adapter_steps, task_exact=True).write(staging_dir)
 ```
 
-`estimate_scope` raises when the summaries cannot answer the query: an undeclared event, a horizon off the
-grid, an event not declared as window-ending, or samples that stop before their window closes. It never
-treats such cases as event-free. Opt-in policies (`horizon_policy="floor"`, `unresolved="exclude"`) answer
+A delayed window is answered as the difference of the running sums at its end and its start. That is
+valid only for samples with no target and no window-ending event before the start; the task's gap criterion
+normally rejects the others, and any that remain raise an error. To answer several tasks, open the
+summaries once with `ScopeSummaries.open(trajectories_dir, events=..., index=...)` and call `estimate` per
+query: each event is a separate column, so only the events used are read.
+
+`estimate_scope` raises when the summaries cannot answer the query: an undeclared event, a horizon or start
+off the grid, an event not declared as window-ending, or samples that stop before their window closes. It
+never treats such cases as event-free. Opt-in policies (`horizon_policy="floor"`, `unresolved="exclude"`) answer
 anyway and add a ledger step. The predictions also carry the plain Monte Carlo mean (`mc_mean`) from the
 same samples, for comparison.
 
 The estimate is unbiased when whether a step lies in the window is known before the step is sampled:
-horizons from the prediction time and windows ending at a generated event qualify. Windows that start after
-the prediction time, and REACH (which generates with the target suppressed, so its samples depend on the
-task), are not covered by this layout.
+horizons from the prediction time and windows ending at a generated event qualify. This assumes time
+advances through tokens, so a step's time is known before it is sampled. A model that samples each event's
+time jointly with its code (as Delphi does) needs a per-horizon probability, P(next event is the target
+and falls inside the horizon), which this layout does not store yet. REACH generates with the target
+suppressed, so its samples depend on the task; it is not covered either.
 
 ## Adapters are algorithm-specific
 

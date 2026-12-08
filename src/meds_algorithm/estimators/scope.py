@@ -22,7 +22,10 @@ declared event. ``infer_trajectories`` summarizes each sample while it generates
 Storage is ``K x (H + E + 1)`` floats per sample (events x boundaries) instead of one probability per
 generated step and code. Unbiasedness requires that whether a step lies inside the window is known before
 that step is sampled; horizons measured from the prediction time and windows ending at a generated event
-both satisfy this. Windows that start after the prediction time are not covered by this layout.
+both satisfy this. A window starting at a declared horizon after the prediction time is answered as
+``C_k(end) - C_k(start)``. That needs the event, and any window-ending event, to be absent before the
+start, which the task's own criteria on that period usually guarantee (rejected samples are passed as
+``accepted_samples``). Samples where it does not hold raise rather than being silently miscounted.
 """
 
 from __future__ import annotations
@@ -207,6 +210,79 @@ def summarize_trajectory(
     )
 
 
+_UNBOUND = "???"
+_EXPRESSION = re.compile(r"^\s*(and|or)\s*\((.*)\)\s*$", re.DOTALL)
+
+
+def event_from_aces_predicate(
+    predicate: str,
+    predicates: Mapping[str, Any],
+    vocabulary: Iterable[str],
+    *,
+    name: str | None = None,
+) -> ScopeEvent:
+    """Expand an ACES predicate into a ``ScopeEvent`` over the codes of ``vocabulary``.
+
+    Follows ACES matching: ``code: X`` is equality, ``code: {any: [...]}`` membership and
+    ``code: {regex: R}`` a regex *search* (``str.contains``). ``expr: or(a, b)`` takes the union.
+    Raises ``ScopeCoverageError`` for what a code set cannot express: value or other-column constraints,
+    ``and(...)``, and predicates left unbound (``???``) without the dataset predicates file.
+    """
+    codes = sorted(_expand_predicate(predicate, predicates, tuple(vocabulary), ()))
+    if not codes:
+        raise ScopeCoverageError(f"predicate {predicate!r} matches no code in the vocabulary")
+    return ScopeEvent(name or predicate, tuple(codes))
+
+
+def _expand_predicate(
+    predicate: str, predicates: Mapping[str, Any], vocabulary: tuple[str, ...], seen: tuple[str, ...]
+) -> set[str]:
+    if predicate in seen:
+        raise ValueError(f"predicate {predicate!r} is defined in terms of itself")
+    if predicate not in predicates:
+        raise ScopeCoverageError(f"predicate {predicate!r} is not defined")
+    spec = predicates[predicate]
+    if spec == _UNBOUND or spec is None:
+        raise ScopeCoverageError(f"predicate {predicate!r} is unbound; supply the dataset predicates file")
+    if not isinstance(spec, Mapping):
+        raise ScopeCoverageError(f"predicate {predicate!r} has an unsupported form: {spec!r}")
+    if "expr" in spec:
+        match = _EXPRESSION.match(str(spec["expr"]))
+        if not match:
+            raise ScopeCoverageError(
+                f"predicate {predicate!r} has an unsupported expression {spec['expr']!r}"
+            )
+        if match.group(1) == "and":
+            raise ScopeCoverageError(
+                f"predicate {predicate!r} is a conjunction; a SCOPE event is a set of alternative codes"
+            )
+        parts = [part.strip() for part in match.group(2).split(",") if part.strip()]
+        return set().union(
+            *(_expand_predicate(part, predicates, vocabulary, (*seen, predicate)) for part in parts)
+        )
+    if extra := set(spec) - {"code"}:
+        raise ScopeCoverageError(
+            f"predicate {predicate!r} also constrains {sorted(extra)}; map value bins to codes in the adapter"
+        )
+    code = spec.get("code")
+    if isinstance(code, str):
+        if code == _UNBOUND:
+            raise ScopeCoverageError(
+                f"predicate {predicate!r} is unbound; supply the dataset predicates file"
+            )
+        return {code} & set(vocabulary)
+    if isinstance(code, Mapping) and set(code) == {"any"}:
+        return set(code["any"]) & set(vocabulary)
+    if isinstance(code, Mapping) and set(code) == {"regex"}:
+        pattern = re.compile(code["regex"])
+        return {item for item in vocabulary if pattern.search(item)}
+    raise ScopeCoverageError(f"predicate {predicate!r} has an unsupported code specification: {code!r}")
+
+
+def _cumulative_column(event: str) -> str:
+    return f"cumulative__{event}"
+
+
 def write_scope_summaries(
     directory: Path | str,
     coverage: ScopeCoverage,
@@ -217,7 +293,8 @@ def write_scope_summaries(
     """Write ``(subject_id, prediction_time, sample_index, summary)`` rows to ``scope_summaries/<shard>``.
 
     ``directory`` is the trajectories artifact's staging directory. The coverage file is written once and
-    every later shard must use the same coverage.
+    every later shard must use the same coverage. Each event gets its own column, so a query reads only
+    the events it uses.
     """
     import numpy as np
     import polars as pl
@@ -244,19 +321,19 @@ def write_scope_summaries(
     for *_, summary in rows:
         if summary.cumulative.shape != (n_events, n_boundaries):
             raise ValueError("summary shape does not match the declared coverage")
-    frame = pl.DataFrame(
-        {
-            "subject_id": pl.Series([row[0] for row in rows], dtype=pl.Int64),
-            "prediction_time": pl.Series([row[1] for row in rows], dtype=pl.Datetime("us")),
-            SAMPLE_COLUMN: pl.Series([row[2] for row in rows], dtype=pl.Int32),
-            "covered_hours": pl.Series([row[3].covered_hours for row in rows], dtype=pl.Float64),
-            "first_hit_step": np.stack([row[3].first_hit_step for row in rows]),
-            "boundary_step": np.stack([row[3].boundary_step for row in rows]),
-            "cumulative": np.stack([row[3].cumulative.reshape(-1) for row in rows]),
-        }
-    )
+    cumulative = np.stack([row[3].cumulative for row in rows]).astype(np.float32)
+    data: dict[str, Any] = {
+        "subject_id": pl.Series([row[0] for row in rows], dtype=pl.Int64),
+        "prediction_time": pl.Series([row[1] for row in rows], dtype=pl.Datetime("us")),
+        SAMPLE_COLUMN: pl.Series([row[2] for row in rows], dtype=pl.Int32),
+        "covered_hours": pl.Series([row[3].covered_hours for row in rows], dtype=pl.Float64),
+        "first_hit_step": np.stack([row[3].first_hit_step for row in rows]),
+        "boundary_step": np.stack([row[3].boundary_step for row in rows]),
+    }
+    for k, name in enumerate(coverage.event_names):
+        data[_cumulative_column(name)] = np.ascontiguousarray(cumulative[:, k, :])
     path = root / f"{shard}.parquet"
-    frame.write_parquet(path)
+    pl.DataFrame(data).write_parquet(path)
     return path
 
 
@@ -277,23 +354,35 @@ def read_scope_coverage(directory: Path | str) -> ScopeCoverage:
 
 @dataclass(frozen=True)
 class ScopeQuery(Serializable):
-    """What the task adapter asks: P(first ``target`` occurs in (prediction time, window end]).
+    """What the task adapter asks: P(first ``target`` in (window start, window end]).
 
-    The window ends at ``horizon_hours`` after the prediction time, or at the first of ``end_events``,
-    whichever comes first. With neither, it ends with the sample, which needs naturally ended samples.
+    The window starts at the prediction time, or ``start_hours`` after it (a declared horizon). It ends at
+    ``horizon_hours`` after the prediction time or at the first of ``end_events``, whichever comes first.
+    With neither, it ends with the sample, which needs naturally ended samples.
     """
 
     target: str
     horizon_hours: float | None = None
     end_events: tuple[str, ...] = ()
+    start_hours: float | None = None
 
     def validate(self):
-        if self.horizon_hours is not None and (
-            self.horizon_hours <= 0 or not math.isfinite(self.horizon_hours)
+        for name in ("horizon_hours", "start_hours"):
+            value = getattr(self, name)
+            if value is not None and (value <= 0 or not math.isfinite(value)):
+                raise ValueError(f"{name} must be positive and finite")
+        if (
+            self.start_hours is not None
+            and self.horizon_hours is not None
+            and self.start_hours >= self.horizon_hours
         ):
-            raise ValueError("horizon_hours must be positive and finite")
+            raise ValueError("start_hours must be before horizon_hours")
         if len(set(self.end_events)) != len(self.end_events):
             raise ValueError("end_events repeats an event")
+
+    @property
+    def events(self) -> tuple[str, ...]:
+        return (self.target, *(name for name in self.end_events if name != self.target))
 
 
 @dataclass(frozen=True)
@@ -312,12 +401,15 @@ class ScopeEstimate:
 
     def decoded_quantity(self) -> str:
         event = self.coverage.event(self.query.target)
+        start = "prediction_time"
+        if self.query.start_hours is not None:
+            start = f"prediction_time + {self.query.start_hours:g}h"
         ends = []
         if self.answered_horizon_hours is not None:
             ends.append(f"prediction_time + {self.answered_horizon_hours:g}h")
         ends.extend(f"first of {self.coverage.event(name).codes}" for name in self.query.end_events)
         window = " or ".join(ends) if ends else "end of the generated record"
-        return f"P(any of {event.codes} occurs in (prediction_time, {window}])"
+        return f"P(any of {event.codes} occurs in ({start}, {window}])"
 
     def ledger(
         self, task_steps: Sequence[Mapping[str, Any]] = (), *, task_exact: bool = False
@@ -330,7 +422,7 @@ class ScopeEstimate:
         changes = [step for step in self.steps if step.get("kind") != "estimator"]
         return RelaxationLedger(
             query_language="SCOPE over task-independent trajectory summaries (first event in a window "
-            "from the prediction time)",
+            "measured from the prediction time)",
             decoded_quantity=self.decoded_quantity(),
             exact=bool(task_exact) and not changes,
             steps=(*task_steps, *self.steps),
@@ -346,6 +438,249 @@ class ScopeEstimate:
         }
 
 
+def _align_keys(frame: pl.DataFrame, schema: Mapping[str, Any], columns: Sequence[str]) -> pl.DataFrame:
+    """Cast caller-supplied key columns to the stored dtypes (e.g. ns -> us datetimes, Int64 samples)."""
+    import polars as pl
+
+    missing = [column for column in columns if column not in frame.columns]
+    if missing:
+        raise ValueError(f"missing key columns {missing}")
+    return frame.with_columns(pl.col(column).cast(schema[column]) for column in columns)
+
+
+@dataclass(frozen=True)
+class ScopeSummaries:
+    """SCOPE summaries loaded once for several queries. Only the requested events' columns are read."""
+
+    coverage: ScopeCoverage
+    frame: pl.DataFrame
+    keys: pl.DataFrame
+    events: tuple[str, ...]
+
+    @classmethod
+    def open(
+        cls,
+        trajectories_dir: Path | str,
+        *,
+        events: Iterable[str] | None = None,
+        index: pl.DataFrame | None = None,
+    ) -> ScopeSummaries:
+        """Read the summaries for ``events`` (default: all) and the ``index`` keys (default: all keys).
+
+        Every index key must have summaries.
+        """
+        import polars as pl
+
+        coverage = read_scope_coverage(trajectories_dir)
+        names = coverage.event_names if events is None else tuple(dict.fromkeys(events))
+        for name in names:
+            coverage.event(name)
+        shards = sorted((Path(trajectories_dir) / SUMMARY_DIRNAME).glob("*.parquet"))
+        if not shards:
+            raise ScopeCoverageError(f"{trajectories_dir} has no SCOPE summary shards")
+        keys = list(INDEX_COLUMNS)
+        scan = pl.scan_parquet(shards)
+        schema = scan.collect_schema()
+        scan = scan.select(
+            [*keys, SAMPLE_COLUMN, "covered_hours", "first_hit_step", "boundary_step"]
+            + [_cumulative_column(name) for name in names]
+        )
+        requested = None
+        if index is not None:
+            requested = _align_keys(index.select(keys), schema, keys).unique()
+            scan = scan.join(requested.lazy(), on=keys, how="semi")
+        frame = scan.collect()
+        if frame.select([*keys, SAMPLE_COLUMN]).is_duplicated().any():
+            raise ValueError(
+                "SCOPE summaries contain duplicate (subject_id, prediction_time, sample_index) rows"
+            )
+        present = frame.select(keys).unique()
+        if requested is not None:
+            missing = requested.join(present, on=keys, how="anti")
+            if missing.height:
+                raise ScopeCoverageError(f"{missing.height} requested keys have no SCOPE summaries")
+        return cls(
+            coverage=coverage, frame=frame, keys=present if requested is None else requested, events=names
+        )
+
+    def _horizon_column(self, hours: float, *, what: str) -> int:
+        for column, horizon in enumerate(self.coverage.horizons_hours):
+            if abs(horizon - hours) <= _HORIZON_TOLERANCE:
+                return column
+        raise ScopeCoverageError(
+            f"{what} {hours:g}h is not on the declared grid {list(self.coverage.horizons_hours)}"
+        )
+
+    def estimate(
+        self,
+        query: ScopeQuery,
+        *,
+        accepted_samples: pl.DataFrame | None = None,
+        horizon_policy: Literal["exact", "floor"] = "exact",
+        unresolved: Literal["raise", "exclude"] = "raise",
+    ) -> ScopeEstimate:
+        """Answer ``query``, one probability per key. See ``estimate_scope`` for the arguments."""
+        import numpy as np
+        import polars as pl
+
+        coverage = self.coverage
+        for name in query.events:
+            coverage.event(name)
+            if name not in self.events:
+                raise ScopeCoverageError(f"event {name!r} was not loaded; open the summaries with it")
+        steps: list[dict[str, Any]] = []
+
+        columns = []
+        answered_horizon = query.horizon_hours
+        if query.horizon_hours is not None:
+            grid = coverage.horizons_hours
+            try:
+                columns.append(self._horizon_column(query.horizon_hours, what="horizon"))
+            except ScopeCoverageError:
+                shorter = [i for i, h in enumerate(grid) if h < query.horizon_hours]
+                lower = query.start_hours or 0.0
+                shorter = [i for i in shorter if grid[i] > lower]
+                if horizon_policy != "floor" or not shorter:
+                    raise
+                columns.append(shorter[-1])
+                answered_horizon = grid[shorter[-1]]
+                steps.append(
+                    {
+                        "name": "scope_horizon_floor",
+                        "kind": "approximation",
+                        "direction": "strengthening",
+                        "detail": f"window shortened from {query.horizon_hours:g}h "
+                        f"to the declared {answered_horizon:g}h",
+                    }
+                )
+        for name in query.end_events:
+            if name not in coverage.window_end_events:
+                raise ScopeCoverageError(
+                    f"event {name!r} cannot end a window; "
+                    f"declared window_end_events: {list(coverage.window_end_events)}"
+                )
+            columns.append(len(coverage.horizons_hours) + coverage.window_end_events.index(name))
+        if not columns:
+            columns.append(len(coverage.boundaries) - 1)
+        start_column = (
+            None
+            if query.start_hours is None
+            else self._horizon_column(query.start_hours, what="window start")
+        )
+
+        keys = list(INDEX_COLUMNS)
+        frame = self.frame
+        if accepted_samples is not None:
+            mask = _align_keys(
+                accepted_samples.select([*keys, SAMPLE_COLUMN, "accepted"]),
+                frame.schema,
+                [*keys, SAMPLE_COLUMN],
+            )
+            frame = frame.join(mask, on=[*keys, SAMPLE_COLUMN], how="left")
+            if frame["accepted"].null_count():
+                raise ValueError("accepted_samples must give a decision for every summarized sample")
+            rejected = int((~frame["accepted"]).sum())
+            frame = frame.filter(pl.col("accepted")).drop("accepted")
+            steps.append(
+                {
+                    "name": "future_criteria_conditioning",
+                    "kind": "approximation",
+                    "direction": "unknown",
+                    "detail": f"{rejected} samples violating a future criterion were rejected; "
+                    "the estimate is P(label | criteria hold)",
+                }
+            )
+
+        target = coverage.event_names.index(query.target)
+        cumulative = frame[_cumulative_column(query.target)].to_numpy().astype(np.float64)
+        boundary_step = frame["boundary_step"].to_numpy().astype(np.int64)
+        all_hits = frame["first_hit_step"].to_numpy().astype(np.int64)
+        first_hit = all_hits[:, target]
+        covered = frame["covered_hours"].to_numpy()
+
+        window_step = boundary_step[:, columns].min(axis=1)
+        scope = cumulative[:, columns].min(axis=1)
+        hit = (first_hit >= 0) & (first_hit <= window_step)
+        end_hit = np.zeros(len(frame), dtype=bool)
+        for name in query.end_events:
+            end_hit |= all_hits[:, coverage.event_names.index(name)] >= 0
+        if start_column is not None:
+            start_step = boundary_step[:, start_column]
+            early = (first_hit >= 0) & (first_hit <= start_step)
+            for name in query.end_events:
+                event_hit = all_hits[:, coverage.event_names.index(name)]
+                early |= (event_hit >= 0) & (event_hit <= start_step)
+            if early.any():
+                raise ScopeCoverageError(
+                    f"{int(early.sum())} samples have the target or a window-ending event at or before the "
+                    "window start; reject them with the task's criteria on that period (accepted_samples)"
+                )
+            scope = np.maximum(scope - cumulative[:, start_column], 0.0)
+            hit &= first_hit > start_step
+
+        # A sample is resolved when its window closed inside the generated part: the target or an end event
+        # occurred, or generation covered the whole horizon.
+        required = math.inf if answered_horizon is None else answered_horizon
+        resolved = hit | end_hit | (covered >= required)
+        if (~resolved).any():
+            if unresolved == "raise":
+                raise ScopeCoverageError(
+                    f"{int((~resolved).sum())} samples stop before their window closes; regenerate with a "
+                    "longer horizon or pass unresolved='exclude'"
+                )
+            steps.append(
+                {
+                    "name": "scope_unresolved_samples_excluded",
+                    "kind": "approximation",
+                    "direction": "unknown",
+                    "detail": f"{int((~resolved).sum())} of {len(resolved)} samples "
+                    "ended before their window closed",
+                }
+            )
+
+        per_sample = frame.select(keys).with_columns(
+            pl.Series("scope", scope),
+            pl.Series("mc", hit.astype(np.float64)),
+            pl.Series("resolved", resolved),
+        )
+        predictions = (
+            per_sample.filter(pl.col("resolved"))
+            .group_by(keys, maintain_order=True)
+            .agg(
+                pl.col("scope").mean().alias("scope_mean"),
+                pl.col("scope").var(ddof=1).fill_null(0.0).alias("scope_variance"),
+                pl.col("mc").mean().alias("mc_mean"),
+                pl.len().cast(pl.Int32).alias("n_samples"),
+            )
+        )
+        empty = self.keys.join(predictions.select(keys), on=keys, how="anti")
+        if empty.height:
+            raise ScopeCoverageError(
+                f"{empty.height} keys have no usable sample after rejection or exclusion"
+            )
+        clipped = int((predictions["scope_mean"] > 1.0).sum())
+        predictions = predictions.with_columns(
+            pl.col("scope_mean").clip(0.0, 1.0).cast(pl.Float64).alias(PREDICTED_PROBABILITY)
+        )
+        steps.insert(
+            0,
+            {
+                "name": "scope_estimator",
+                "kind": "estimator",
+                "direction": "unbiased",
+                "detail": f"SCOPE mean over {int(predictions['n_samples'].min())}-"
+                f"{int(predictions['n_samples'].max())} samples per key; {clipped} keys clipped to 1",
+            },
+        )
+        return ScopeEstimate(
+            predictions=predictions,
+            query=query,
+            coverage=coverage,
+            answered_horizon_hours=answered_horizon,
+            steps=tuple(steps),
+        )
+
+
 def estimate_scope(
     trajectories_dir: Path | str,
     query: ScopeQuery,
@@ -357,154 +692,20 @@ def estimate_scope(
 ) -> ScopeEstimate:
     """Answer ``query`` from the summaries in ``trajectories_dir``, one probability per index key.
 
+    For several queries over the same summaries, open ``ScopeSummaries`` once and call ``estimate``.
+
     Args:
         index: keys to predict (from ``read_index``). Every key must have summaries. ``None`` uses all.
         accepted_samples: optional ``subject_id, prediction_time, sample_index, accepted`` rows, from
             evaluating the task's criteria on each sample's tokens. Rejected samples are dropped, so the
-            estimate becomes P(label | criteria hold); the ledger records it.
+            estimate becomes P(label | criteria hold); the ledger records it. A query with ``start_hours``
+            needs every kept sample to be free of the target and window-ending events before the start.
         horizon_policy: ``exact`` requires the horizon on the declared grid; ``floor`` answers with the
             largest declared horizon below it and records the shortened window.
         unresolved: a sample is unresolved when generation stopped before its window closed. ``raise`` fails;
             ``exclude`` drops those samples and records how many. Never treated as event-free.
     """
-    import numpy as np
-    import polars as pl
-
-    coverage = read_scope_coverage(trajectories_dir)
-    target = coverage.event_names.index(coverage.event(query.target).name)
-    steps: list[dict[str, Any]] = []
-
-    columns = []
-    answered_horizon = query.horizon_hours
-    if query.horizon_hours is not None:
-        grid = coverage.horizons_hours
-        matches = [i for i, h in enumerate(grid) if abs(h - query.horizon_hours) <= _HORIZON_TOLERANCE]
-        if matches:
-            columns.append(matches[0])
-        elif horizon_policy == "floor" and any(h < query.horizon_hours for h in grid):
-            column = max(i for i, h in enumerate(grid) if h < query.horizon_hours)
-            columns.append(column)
-            answered_horizon = grid[column]
-            steps.append(
-                {
-                    "name": "scope_horizon_floor",
-                    "kind": "approximation",
-                    "direction": "strengthening",
-                    "detail": f"window shortened from {query.horizon_hours:g}h "
-                    f"to the declared {answered_horizon:g}h",
-                }
-            )
-        else:
-            raise ScopeCoverageError(
-                f"horizon {query.horizon_hours:g}h is not on the declared grid {list(grid)}"
-            )
-    for name in query.end_events:
-        coverage.event(name)
-        if name not in coverage.window_end_events:
-            raise ScopeCoverageError(
-                f"event {name!r} cannot end a window; "
-                f"declared window_end_events: {list(coverage.window_end_events)}"
-            )
-        columns.append(len(coverage.horizons_hours) + coverage.window_end_events.index(name))
-    end_column = len(coverage.boundaries) - 1
-    if not columns:
-        columns.append(end_column)
-
-    shards = sorted((Path(trajectories_dir) / SUMMARY_DIRNAME).glob("*.parquet"))
-    if not shards:
-        raise ScopeCoverageError(f"{trajectories_dir} has no SCOPE summary shards")
-    frame = pl.concat([pl.read_parquet(shard) for shard in shards])
-    keys = list(INDEX_COLUMNS)
-    if frame.select([*keys, SAMPLE_COLUMN]).is_duplicated().any():
-        raise ValueError("SCOPE summaries contain duplicate (subject_id, prediction_time, sample_index) rows")
-    if index is not None:
-        requested = index.select(keys).unique()
-        missing = requested.join(frame.select(keys).unique(), on=keys, how="anti")
-        if missing.height:
-            raise ScopeCoverageError(f"{missing.height} requested keys have no SCOPE summaries")
-        frame = frame.join(requested, on=keys, how="semi")
-
-    if accepted_samples is not None:
-        mask = accepted_samples.select([*keys, SAMPLE_COLUMN, "accepted"])
-        frame = frame.join(mask, on=[*keys, SAMPLE_COLUMN], how="left")
-        if frame["accepted"].null_count():
-            raise ValueError("accepted_samples must give a decision for every summarized sample")
-        rejected = int((~frame["accepted"]).sum())
-        frame = frame.filter(pl.col("accepted")).drop("accepted")
-        steps.append(
-            {
-                "name": "future_criteria_conditioning",
-                "kind": "approximation",
-                "direction": "unknown",
-                "detail": f"{rejected} samples violating a future criterion were rejected; "
-                "the estimate is P(label | criteria hold)",
-            }
-        )
-
-    n_events, n_boundaries = len(coverage.events), len(coverage.boundaries)
-    cumulative = frame["cumulative"].to_numpy().reshape(-1, n_events, n_boundaries)[:, target, :]
-    boundary_step = frame["boundary_step"].to_numpy()
-    first_hit = frame["first_hit_step"].to_numpy()[:, target].astype(np.int64)
-    covered = frame["covered_hours"].to_numpy()
-
-    window_step = boundary_step[:, columns].min(axis=1)
-    scope = cumulative[:, columns].min(axis=1).astype(np.float64)
-    hit = (first_hit >= 0) & (first_hit <= window_step)
-    # A sample is resolved when its window closed inside the generated part: the target or an end event
-    # occurred, or generation covered the whole horizon.
-    required = math.inf if answered_horizon is None else answered_horizon
-    resolved = hit | (covered >= required)
-    all_hits = frame["first_hit_step"].to_numpy()
-    for name in query.end_events:
-        resolved |= all_hits[:, coverage.event_names.index(name)] >= 0
-    if (~resolved).any():
-        if unresolved == "raise":
-            raise ScopeCoverageError(
-                f"{int((~resolved).sum())} samples stop before their window closes; regenerate with a longer "
-                "horizon or pass unresolved='exclude'"
-            )
-        steps.append(
-            {
-                "name": "scope_unresolved_samples_excluded",
-                "kind": "approximation",
-                "direction": "unknown",
-                "detail": f"{int((~resolved).sum())} of {len(resolved)} samples "
-                "ended before their window closed",
-            }
-        )
-
-    per_sample = frame.select(keys).with_columns(
-        pl.Series("scope", scope), pl.Series("mc", hit.astype(np.float64)), pl.Series("resolved", resolved)
-    )
-    per_sample = per_sample.filter(pl.col("resolved"))
-    predictions = per_sample.group_by(keys, maintain_order=True).agg(
-        pl.col("scope").mean().alias("scope_mean"),
-        pl.col("scope").var(ddof=1).fill_null(0.0).alias("scope_variance"),
-        pl.col("mc").mean().alias("mc_mean"),
-        pl.len().cast(pl.Int32).alias("n_samples"),
-    )
-    expected = frame.select(keys).unique() if index is None else index.select(keys).unique()
-    empty = expected.join(predictions.select(keys), on=keys, how="anti")
-    if empty.height:
-        raise ScopeCoverageError(f"{empty.height} keys have no usable sample after rejection or exclusion")
-    clipped = int((predictions["scope_mean"] > 1.0).sum())
-    predictions = predictions.with_columns(
-        pl.col("scope_mean").clip(0.0, 1.0).cast(pl.Float64).alias(PREDICTED_PROBABILITY)
-    )
-    steps.insert(
-        0,
-        {
-            "name": "scope_estimator",
-            "kind": "estimator",
-            "direction": "unbiased",
-            "detail": f"SCOPE mean over {int(predictions['n_samples'].min())}-"
-            f"{int(predictions['n_samples'].max())} samples per key; {clipped} keys clipped to 1",
-        },
-    )
-    return ScopeEstimate(
-        predictions=predictions,
-        query=query,
-        coverage=coverage,
-        answered_horizon_hours=answered_horizon,
-        steps=tuple(steps),
+    summaries = ScopeSummaries.open(trajectories_dir, events=query.events, index=index)
+    return summaries.estimate(
+        query, accepted_samples=accepted_samples, horizon_policy=horizon_policy, unresolved=unresolved
     )
