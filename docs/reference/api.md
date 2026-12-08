@@ -23,6 +23,9 @@ See the [architecture and UML](architecture.md) for profile inheritance and requ
 Pass the algorithm checkout as `repo=` to `AlgorithmRepository` or `StepRunner`; unavailable provenance is
 recorded as null. Algorithm methods return `PayloadMetadata`, while the runner returns a typed published
 artifact. Algorithm methods must not bypass the runner or publish artifacts twice.
+Algorithm code may call `report_compute`, `report_training` and the opt-in `report_top_features` while
+a command runs; the runner records them under the manifest's `reported` key
+([specification](spec.md#61-reported-by-the-algorithm)).
 Use explicit `splits` for outcome attachment. Install the `data` extra for dataframe helpers and the
 `conformance` extra for shared tests. The base package does not import data or algorithm frameworks.
 

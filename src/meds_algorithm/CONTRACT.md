@@ -212,6 +212,7 @@ code:
 inputs: {}
 semantics_digest: null | sha256:...  # TaskSpec digest for task-conditioned artifacts (section 2.4)
 resources: {}
+reported: {}  # optional: only present when the algorithm reported something (section 6.1)
 ```
 
 `config_digest` is `meds_algorithm.digest_config` over the command's arguments plus any algorithm-owned
@@ -266,11 +267,19 @@ resources:
     source: linux_proc_smaps_rollup
     includes_descendants: true
   gpu:
-    peak_allocated_bytes: null
-    peak_reserved_bytes: null
-    source: null
+    peak_allocated_bytes: 42949672960   # summed over visible CUDA devices; null when not measured
+    peak_reserved_bytes: 45097156608
+    source: torch.cuda                  # or null
+  hardware:
+    cpu_model: AMD EPYC 7763 64-Core Processor  # or null
+    logical_cpus: 16                            # CPUs this process may use (affinity), else os.cpu_count()
+    memory_total_bytes: 540000000000            # physical memory of the machine, or null
+    gpus:
+      - name: NVIDIA A100-SXM4-80GB
+        memory_total_bytes: 85899345920
+    accelerator: cuda                           # cuda | mps | null
   measurement:
-    schema_version: "1"
+    schema_version: "2"
 ```
 
 Wall time uses a monotonic clock. On Linux, memory is sampled over the live process tree and PSS is the
@@ -279,6 +288,60 @@ primary comparison value because it apportions shared pages. RSS is retained as 
 applicable; zero means measured with no allocation. Manifests MAY also report meaningful work units such
 as subjects, events, rows, timepoints, or optimizer steps. Resource values are observations, never
 portable pass/fail thresholds.
+
+GPU peaks are read only from a torch the algorithm already imported, and only when its CUDA runtime is
+already initialized: the core never imports torch or creates CUDA contexts to measure. Peaks are reset when
+the command starts (a runtime initialized during the command starts at zero) and read when it ends:
+`torch.cuda.max_memory_allocated`/`max_memory_reserved`, summed over the process's visible devices. Memory
+allocated outside torch's caching allocator, and GPU memory of child processes, is not counted. Other
+frameworks leave `gpu` null.
+
+`hardware` is deliberately coarse and MUST NOT contain a hostname, username, path, or device serial or
+UUID. GPU names and memory come from an initialized torch CUDA runtime, otherwise from `nvidia-smi`
+(5 second timeout) restricted to `CUDA_VISIBLE_DEVICES`; no GPUs or no `nvidia-smi` gives `gpus: []`. The
+CPU model comes from `/proc/cpuinfo` or `platform.processor()`. Measurement schema version 2 added
+`hardware` and the filled-in `gpu` block.
+
+### 6.1 Reported by the algorithm
+
+Some run facts only the algorithm knows. It reports them while the command runs, and the runner writes them
+under the top-level `reported` key of that command's manifest. The key is absent when nothing was reported,
+and each section is present only when its function was called:
+
+```yaml
+reported:
+  compute:
+    flops: {total: 1.2e+18, per_sample: 3.1e+9, method: analytic}  # total/per_sample may be null
+  training:
+    status: early_stopped   # converged | max_iter | early_stopped | diverged | nan_loss | not_applicable
+    n_iterations: 40        # or null
+    best_iteration: 32      # or null
+  top_features:             # opt-in
+    config: {min_subjects: 20, top_k: 20}
+    features:
+      - {rank: 1, code: "LAB//50912//mg/dL", importance: 0.1235}
+```
+
+- `meds_algorithm.report_compute(flops_total=None, flops_per_sample=None, *, method)`: `method` is
+  `analytic` (a formula over parameters and tokens; preferred), `profiler` (counted, e.g.
+  `torch.utils.flop_counter.FlopCounterMode`) or `estimate`. At least one count is required; counts are
+  finite and nonnegative.
+- `meds_algorithm.report_training(status, n_iterations=None, best_iteration=None)`: iterations are the
+  algorithm's own unit (epochs, boosting rounds, solver iterations) and MUST be documented by it.
+  `not_applicable` is for commands without iterative fitting.
+- `meds_algorithm.report_top_features(features, *, top_k=20, min_subjects=20)`: `features` yields
+  `(code, importance, n_subjects)`, where `n_subjects` counts distinct training subjects with the code.
+  Codes seen in fewer than `min_subjects` subjects are dropped before ranking; `min_subjects` cannot be set
+  below 20. The rest are ranked by absolute importance (ties by code), the first `top_k` kept, and
+  importance (signed) rounded to 4 significant digits. `n_subjects` is never written; the `config` used is.
+  Top features name codes, so they are opt-in: algorithms MUST call this only when a configuration
+  setting that defaults to off enables it.
+
+Invalid arguments raise `ValueError` (or `TypeError` for malformed feature items). A later call to the same
+function within a command replaces its section. A call outside a running command (for example in a unit
+test of the algorithm) emits a `RuntimeWarning` and records nothing. Reports may come from any thread of
+the process running the command, not from worker processes. A failed command publishes nothing, so its
+reports are discarded.
 
 ## 7. Required repository interfaces
 
@@ -373,6 +436,7 @@ hand-maintained specification.
 | `AlgorithmRepository` | Profile-to-concrete-class association; fresh instance per dispatch, no duplicate step registry. |
 | `StepRunner` | Validate, call compatibility hook, stage/measure algorithm work, validate predictions, attach optional truth, save configuration/request and publish. Returns a typed artifact. |
 | `TaskSpec`, `RelaxationLedger` | Bind task-conditioned predictions and record semantic approximations. |
+| `report_compute`, `report_training`, `report_top_features` | Called by algorithm code during a command; recorded under the manifest's `reported` key (section 6.1). |
 
 Concrete algorithm methods MUST write payloads only to the staging destination supplied by the runner and
 return `PayloadMetadata`. The runner alone writes `manifest.yaml`, `config.json`, `request.json` and

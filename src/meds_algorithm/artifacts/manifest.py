@@ -14,7 +14,8 @@ import yaml
 
 from ..contracts.commands import STEP_SPECS, CommandName
 from ..runtime.provenance import code_provenance
-from ..runtime.resources import _ProcessTreeMemorySampler
+from ..runtime.reporting import collecting_reports
+from ..runtime.resources import _GpuPeakMemory, _ProcessTreeMemorySampler, hardware_summary
 from ..version import CONTRACT_VERSION
 from .publication import staged_directory
 
@@ -33,6 +34,8 @@ def read_manifest(directory: Path | str) -> dict[str, Any]:
         spec = STEP_SPECS[CommandName(value["command"]["name"])]
     except (KeyError, ValueError) as error:
         raise ValueError(f"{path} has an unknown or missing command") from error
+    if "reported" in value and not isinstance(value["reported"], dict):
+        raise ValueError(f"{path} reported must be a mapping when present")
     if value["artifact"].get("type") != spec.artifact_type.value:
         raise ValueError(f"{path} artifact type does not match its command")
     for field in ("producer", "payload_format"):
@@ -88,10 +91,14 @@ def measured_artifact(
     with staged_directory(destination, overwrite=overwrite) as staging:
         started = time.monotonic()
         sampler = _ProcessTreeMemorySampler()
+        gpu = _GpuPeakMemory()
         sampler.start()
+        gpu.start()
         try:
-            yield staging
+            with collecting_reports() as reported:
+                yield staging
         finally:
+            gpu.stop()
             sampler.stop()
         resolved_format = payload_format() if callable(payload_format) else payload_format
         if not isinstance(resolved_format, str) or not resolved_format.strip():
@@ -125,18 +132,21 @@ def measured_artifact(
                     "source": sampler.source,
                     "includes_descendants": sampler.includes_descendants,
                 },
-                "gpu": {
-                    "peak_allocated_bytes": None,
-                    "peak_reserved_bytes": None,
-                    "source": None,
-                },
+                "gpu": gpu.as_dict(),
+                "hardware": hardware_summary(),
                 "measurement": {
-                    "schema_version": "1",
+                    "schema_version": "2",
                 },
             },
         }
+        if reported:
+            manifest["reported"] = {
+                section: reported[section]
+                for section in ("compute", "training", "top_features")
+                if section in reported
+            }
         if manifest_fields:
-            if manifest.keys() & manifest_fields.keys():
+            if (manifest.keys() | {"reported"}) & manifest_fields.keys():
                 raise ValueError("Extra manifest fields cannot replace the common envelope")
             manifest.update(manifest_fields)
         (staging / "manifest.yaml").write_text(yaml.safe_dump(manifest, sort_keys=False))
