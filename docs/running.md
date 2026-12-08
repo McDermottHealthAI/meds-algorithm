@@ -41,30 +41,48 @@ use `external_labels_dir`. `external_evaluation_labels_dir` is optional and only
 scores are fixed. The two directories may physically share files; their reader roles remain separate.
 
 Supervised/fine-tuned prediction requires `input_data_dir`; probe prediction requires
-`input_embeddings_dir`. MEDS-DEV resolves recorded upstream paths into explicit CLI arguments with
-`meds-algorithm-resolve-input`; SLURM passes the chosen artifact paths directly.
+`input_embeddings_dir`. MEDS-DEV passes each earlier step's output as `{<step>_dir}`, and SLURM passes the
+chosen artifact paths directly; `meds-algorithm-resolve-input` resolves a recorded upstream path for any other
+orchestrator.
 
 ## MEDS-DEV
 
-`algorithms/<profile>/model.yaml` is the [MEDS-DEV](https://github.com/Medical-Event-Data-Standard/MEDS-DEV) descriptor. Its
-`unsupervised` / `supervised` × `train` / `predict` slots hold command strings with these template
-variables:
+`algorithms/<profile>/model.yaml` is the [MEDS-DEV](https://github.com/Medical-Event-Data-Standard/MEDS-DEV) descriptor. It
+names the `profile` and gives one command per step of that profile, under the step's own name:
 
-| Variable | Filled by MEDS-DEV with |
-|---|---|
-| `{dataset_dir}` | the MEDS dataset |
-| `{labels_dir}` | the task's labels (the index) |
-| `{output_dir}` | this stage's output directory |
-| `{model_initialization_dir}` | the previous stage's `{output_dir}` |
-| `{split}` | the split to predict (`held_out` in full mode) |
-| `{predicates_path}` | the dataset's predicates file (`predicates_path` argument; MEDS-DEV PR #325) |
-| `{task_criteria_path}` | the task's ACES criteria: the `task_criteria_path` argument, else the registered criteria file of `task_name` (MEDS-DEV PR #330) |
+```yaml
+metadata:
+  display_name: My Algorithm (fine-tuned)
+  description: ...
+  contacts: [{name: ..., email: ...}]
+profile: finetune
+steps:
+  preprocess_data: my-algorithm preprocess_data --profile finetune external_meds_dir={dataset_dir} output_data_dir={step_dir}/data
+  pretrain: my-algorithm pretrain --profile finetune input_data_dir={preprocess_data_dir}/data output_pretrained_algorithm_dir={step_dir}/pretrained
+  ...
+```
 
-Every artifact gets its own subdirectory of the MEDS-DEV run directory: `data/`, `pretrained/`, `algorithm/`,
-`embeddings/` or `trajectories/`, `predictions/`. Nothing is written to `{output_dir}` itself, because MEDS-DEV keeps its own
-`cmd.sh` and `.done` marker there and artifacts are published by publishing their destination
-directory. Artifacts are never nested inside one another, so runs over different indexes or splits cannot
-overwrite each other's outputs.
+`metadata.display_name` is optional: the name the MEDS-DEV website shows instead of the registered key. Every
+step of the profile is required except `preprocess_data`. MEDS-DEV runs `preprocess_data` and `pretrain` once
+per dataset, shared by every task, and the other steps once per task. The last step is the predict step.
+A command may use these template variables:
+
+| Variable | Filled by MEDS-DEV with | Available in |
+|---|---|---|
+| `{dataset_dir}` | the MEDS dataset | every step |
+| `{predicates_path}` | the dataset's predicates file (`predicates_path` argument) | every step |
+| `{step_dir}` | this step's output directory | every step |
+| `{<step>_dir}` | an earlier step's `{step_dir}`, e.g. `{pretrain_dir}`; using it makes this step need that one | every step |
+| `{labels_dir}` | the task's labels (the index) | task steps |
+| `{task_criteria_path}` | the task's ACES criteria: the `task_criteria_path` argument, else the registered criteria file of `task_name` | task steps |
+| `{split}` | the split to predict (`held_out` by default) | the predict step |
+
+Every artifact gets its own subdirectory of `{step_dir}`: `data/`, `pretrained/`, `algorithm/`,
+`embeddings/` or `trajectories/`, `predictions/`. MEDS-DEV keeps its own `cmd.sh` and `.done` marker in the
+parent of `{step_dir}`, and artifacts are published by publishing their destination directory. Artifacts are
+never nested inside one another, so runs over different indexes or splits cannot overwrite each other's
+outputs. For one task, the predictions of the held-out split are at
+`<output_dir>/<dataset_name>/<task_name>/predict/output/predictions/`.
 
 MEDS-DEV evaluates every `**/*.parquet` under the predictions directory with meds-evaluation 0.0.3, so
 every parquet file there must be a predictions file (see the [FAQ](faq.md)).
@@ -77,11 +95,14 @@ uv run meds-algorithm-add-to-meds-dev --meds-dev /path/to/MEDS-DEV --name my_alg
 
 This registers `algorithms/probe/model.yaml` as `my_algorithm__probe`. Register each desired profile separately.
 
-The `meds_dev` test tier
-provisions MEDS-DEV at a pinned commit that supplies both passthroughs (currently the head of PR #330, which
-builds on PR #325); set `MEDS_DEV_REF` to use another revision. A checkout supplied through
-`MEDS_DEV_DIR` is capability-checked rather than silently used; only zero-shot repositories require
-`{task_criteria_path}`.
+Run a registered profile in one call: `meds-dev-model model=my_algorithm__probe dataset_name=<name>
+dataset_dir=<MEDS dir> task_name=<task> labels_dir=<labels> output_dir=<run dir>`, plus
+`predicates_path=<file>` when its commands use `{predicates_path}`.
+
+The `meds_dev` test tier provisions MEDS-DEV at a pinned commit of its `main` branch that has the
+`profile`/`steps` format and both variables (currently `ec07466`); set `MEDS_DEV_REF` to use another
+revision. A checkout supplied through `MEDS_DEV_DIR` is capability-checked rather than silently used; only
+zero-shot repositories require `{task_criteria_path}`.
 
 ## SLURM
 

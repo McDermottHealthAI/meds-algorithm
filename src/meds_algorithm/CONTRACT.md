@@ -113,7 +113,7 @@ section 2.3 when the criteria do not define their own. The pair is the *task spe
   predicates and `{predicates_path}` holds dataset facts only.
 - Those commands receive the task index through `external_index_dir` for its keys only. They MUST read it
   through `meds_algorithm.read_index`, or an equivalent that never selects a label column.
-- Through MEDS-DEV, the criteria path reaches `algorithms/<profile>/model.yaml` as `{task_criteria_path}` (MEDS-DEV PR #330):
+- Through MEDS-DEV, the criteria path reaches `algorithms/<profile>/model.yaml` as `{task_criteria_path}`:
   the `task_criteria_path` argument, else the registered criteria file of `task_name`. MEDS-DEV forwards
   the original task; relaxing it is the algorithm's job.
 
@@ -230,8 +230,8 @@ use immutable output paths when concurrent readers require uninterrupted access.
 leave a lock/staging/backup for explicit recovery; this is not a power-loss transaction. Artifacts MUST NOT
 be nested inside one another: `infer_embeddings` writes to `output_embeddings_dir` and `infer_trajectories` to `output_trajectories_dir`, a sibling of the data and
 predictions directories, never to a subdirectory of the shared `patients` artifact, so runs over different
-indexes or splits cannot overwrite each other. In a MEDS-DEV run directory the layout is `data/`,
-`pretrained/`, `algorithm/`, `embeddings/` or `trajectories/`, `predictions/`, next to MEDS-DEV's own files.
+indexes or splits cannot overwrite each other. Under a MEDS-DEV step's `{step_dir}` the layout is `data/`,
+`pretrained/`, `algorithm/`, `embeddings/` or `trajectories/`, `predictions/`.
 
 ## 5. Final predictions
 
@@ -282,9 +282,11 @@ portable pass/fail thresholds.
 
 ## 7. Required repository interfaces
 
-- Every declared profile MUST have `algorithms/<profile>/model.yaml`, valid for MEDS-DEV. Its external
-  `unsupervised`/`supervised` and `train`/`predict` slots are unchanged; each command selects its profile.
-  Registration uses `<algorithm-name>__<profile>` so separate descriptors coexist in MEDS-DEV.
+- Every declared profile MUST have `algorithms/<profile>/model.yaml`, valid for MEDS-DEV: `metadata`
+  (`description`, `contacts`, and optionally `display_name`, the name shown instead of the registered key,
+  unique across MEDS-DEV models), `profile: <profile>`, and `steps` with one command per step of the profile
+  (`preprocess_data` may be omitted). Each command selects its profile. Registration uses
+  `<algorithm-name>__<profile>` so separate descriptors coexist in MEDS-DEV.
 - `tests/test_end_to_end.py` MUST execute each declared profile independently and validate final
   prediction keys, schema, manifests, and resource blocks. A stub MAY skip explicitly during initial
   implementation; a completed port MUST have zero stub skips.
@@ -471,8 +473,9 @@ semantics and upstream provenance. They MUST NOT be assumed to contain the patie
 to apply its head. Frozen feature materialization belongs to `InferEmbeddings`.
 
 Every producer records each upstream artifact as `inputs.<argument>.path` plus its content/compatibility
-identity. MEDS-DEV's previous-stage-only placeholder can use `meds-algorithm-resolve-input` to resolve that
-record into an explicit CLI argument. This checks the envelope type; the consumer must additionally
+identity. MEDS-DEV passes every earlier step's output explicitly (`{<step>_dir}`); an orchestrator that
+passes only the previous stage can use `meds-algorithm-resolve-input` to resolve that record into an explicit
+CLI argument. This checks the envelope type; the consumer must additionally
 validate content, feature schema, vocabulary and algorithm identity. Other orchestrators can pass paths
 directly. No reliance on current working directories or unrecorded global state is permitted.
 

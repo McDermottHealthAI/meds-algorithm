@@ -14,9 +14,9 @@ from .assertions import assert_prediction_keys as assert_prediction_keys
 from .assertions import assert_prediction_schema as assert_prediction_schema
 
 MEDS_DEV_URL = "https://github.com/Medical-Event-Data-Standard/MEDS-DEV.git"
-# Head of MEDS-DEV PR #330 (task_criteria_path), on top of dev, which contains PR #325 (predicates_path).
-# Repin to the merge commit once #330 merges: a branch commit can become unreachable after a squash merge.
-MEDS_DEV_PINNED_REF = "19a8aa3417fae3586b2e8f0f17aba19ddb0560d4"
+# Head of MEDS-DEV main (#480): `profile`/`steps` model.yaml (PR #380), the predicates_path (PR #325) and
+# task_criteria_path (PR #330) passthroughs, and metadata.display_name (PR #476).
+MEDS_DEV_PINNED_REF = "ec074667122d11295a34cf8743fd713b45f00a81"
 INSTALL_TIMEOUT = 1800
 RUN_TIMEOUT = 5400
 
@@ -25,29 +25,35 @@ def venv_bin(checkout: Path) -> Path:
     return checkout / ".venv" / ("Scripts" if sys.platform == "win32" else "bin")
 
 
-def assert_meds_dev_predicates_capability(checkout: Path) -> None:
-    """Require the explicit predicates_path passthrough proposed in MEDS-DEV PR #325."""
+def _meds_dev_steps(checkout: Path) -> str:
+    """Return MEDS-DEV's step runner, which defines the `profile`/`steps` model.yaml (MEDS-DEV PR #380)."""
     config = checkout / "src" / "MEDS_DEV" / "configs" / "_run_model.yaml"
-    implementation = checkout / "src" / "MEDS_DEV" / "models" / "__init__.py"
-    if not config.is_file() or not implementation.is_file():
+    if not config.is_file():
         raise AssertionError(f"{checkout} is not a MEDS-DEV source checkout")
-    if (
-        "predicates_path:" not in config.read_text()
-        or 'format_kwargs["predicates_path"]' not in implementation.read_text()
-    ):
+    steps = checkout / "src" / "MEDS_DEV" / "models" / "steps.py"
+    if not steps.is_file():
         raise AssertionError(
-            "MEDS-DEV lacks the predicates_path algorithm-command passthrough. Use MEDS_DEV_REF="
+            "MEDS-DEV predates the `profile`/`steps` model.yaml that algorithms/<profile>/model.yaml uses. "
+            f"Use MEDS_DEV_REF={MEDS_DEV_PINNED_REF} or a revision containing MEDS-DEV PR #380."
+        )
+    return steps.read_text()
+
+
+def assert_meds_dev_predicates_capability(checkout: Path) -> None:
+    """Require the `profile`/`steps` model.yaml and its {predicates_path} variable (MEDS-DEV PR #325)."""
+    if '"predicates_path"' not in _meds_dev_steps(checkout):
+        raise AssertionError(
+            "MEDS-DEV lacks the {predicates_path} step variable. Use MEDS_DEV_REF="
             f"{MEDS_DEV_PINNED_REF} or a revision containing MEDS-DEV PR #325."
         )
 
 
 def assert_meds_dev_task_criteria_capability(checkout: Path) -> None:
-    """Require the task_criteria_path passthrough proposed in MEDS-DEV PR #330 (zero-shot profiles)."""
-    implementation = checkout / "src" / "MEDS_DEV" / "models" / "__init__.py"
-    if 'format_kwargs["task_criteria_path"]' not in implementation.read_text():
+    """Require the {task_criteria_path} step variable that zero-shot steps use (MEDS-DEV PR #330)."""
+    if '"task_criteria_path"' not in _meds_dev_steps(checkout):
         raise AssertionError(
-            "MEDS-DEV lacks the task_criteria_path algorithm-command passthrough that zero-shot model.yaml "
-            f"commands use. Use MEDS_DEV_REF={MEDS_DEV_PINNED_REF} or a revision containing MEDS-DEV PR #330."
+            "MEDS-DEV lacks the {task_criteria_path} step variable that zero-shot model.yaml steps use. "
+            f"Use MEDS_DEV_REF={MEDS_DEV_PINNED_REF} or a revision containing MEDS-DEV PR #330."
         )
 
 

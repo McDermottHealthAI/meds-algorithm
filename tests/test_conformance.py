@@ -229,7 +229,7 @@ def test_shared_meds_dev_orchestration_validates_real_artifacts(tmp_path, pipeli
     result = pipeline(tmp_path / "run", profile="supervised")
     registered = tmp_path / "registered"
     registered.mkdir()
-    (registered / "model.yaml").write_text("commands: {}\n")
+    (registered / "model.yaml").write_text("profile: supervised\n")
     monkeypatch.setattr(suite, "register", lambda *args: registered)
     calls = []
     monkeypatch.setattr(suite.integration, "run", lambda command, **kw: calls.append(command))

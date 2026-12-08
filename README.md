@@ -96,9 +96,10 @@ architectures, objectives, payload layouts and task translators remain algorithm
 `CONTRACT.md` is the only normative document. Template documentation renders it from the installed
 package. Algorithm `SPEC.md` files point to it; algorithm implementation reports record local decisions.
 
-MEDS-DEV's upstream interface still uses `model.yaml`, `src/MEDS_DEV/models`, `meds-dev-model`,
-`model=`, and `{model_initialization_dir}`. Registration translates the local `algorithms/<profile>/`
-layout into that interface; these upstream names are not part of this package's rename.
+MEDS-DEV's upstream interface still uses `model.yaml`, `src/MEDS_DEV/models`, `meds-dev-model` and
+`model=`. Its `model.yaml` names one of this package's profiles and gives one command per step of it.
+Registration copies the local `algorithms/<profile>/model.yaml` into that interface; these upstream names are
+not part of this package's rename.
 
 ## Publication, provenance and measurement
 
