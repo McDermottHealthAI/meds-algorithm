@@ -113,6 +113,25 @@ canonical and is rendered in the template documentation rather than copied into 
 | `test_upstream_resolution_and_result_identity` | Resolves a recorded relative upstream path and rejects a mislabeled run artifact. | Keep run summaries and recovered inputs tied to the correct step. |
 | `test_invalid_manifest_and_publication_type_fail_before_use` | Corrupts an artifact/command type association and attempts incompatible publication. | Reject invalid envelopes before consumers or algorithm work use them. |
 
+### test_reporting.py
+
+[Source](https://github.com/McDermottHealthAI/meds-algorithm/blob/main/tests/test_reporting.py)
+
+| Test | What it checks | Why it exists |
+|---|---|---|
+| `test_report_compute_validates_and_records` | Records FLOPs with each method, replaces on a later call, and rejects unknown methods, missing, negative, nonfinite and boolean values. | Keep compute reports comparable and catch mistakes the first time the call runs. |
+| `test_report_training_validates_status_and_iterations` | Records the status and iterations and rejects unknown statuses, negative or fractional counts and a best iteration after the last. | Keep training outcomes in the closed vocabulary MEDS-DEV reads. |
+| `test_top_features_floor_is_applied_before_ranking_and_counts_are_not_written` | Drops codes seen in fewer subjects than the floor before ranking, keeps the top k by absolute importance, rounds to 4 significant digits and writes only rank, code and importance. | Never name a rare code or publish per-code subject counts. |
+| `test_top_features_reject_invalid_input_and_lower_floors` | Rejects a floor below 20 subjects, nonpositive top k, duplicate or empty codes, nonfinite importance and missing or negative counts. | The privacy floor cannot be lowered and malformed input cannot reach a manifest. |
+| `test_reports_outside_a_command_warn_and_record_nothing` | Calls a report outside a command, then publishes an artifact. | Algorithm code stays callable in unit tests and notebooks without leaking reports into a later command. |
+| `test_manifest_records_reports_only_from_its_own_command` | Publishes quiet, reporting (including from a worker thread), failed and following commands, and reserves the key. | `reported` is present only when something was reported, and only in the command that reported it. |
+| `test_algorithm_reports_reach_the_runner_manifest` | Reports from inside an algorithm method dispatched through `AlgorithmRepository`. | The public API works through the real runner path. |
+| `test_hardware_is_coarse_and_carries_no_host_identity` | Checks the hardware keys and that neither the hostname nor a path appears in the resources block. | Published manifests must not identify a machine or user. |
+| `test_nvidia_smi_gpus_follow_visible_devices_and_tolerate_absence` | Parses simulated nvidia-smi output with and without `CUDA_VISIBLE_DEVICES`, a timeout and a missing executable. | Describe only the GPUs the command could use and never fail a command over GPU discovery. |
+| `test_gpu_peaks_come_from_an_already_imported_torch` | Uses a stand-in torch with two CUDA devices: peaks are reset at start and summed at the end. | Fill `resources.gpu` from the allocator for CUDA algorithms. |
+| `test_gpu_measurement_never_imports_or_initializes_cuda` | Runs with an uninitialized stand-in CUDA runtime and with torch absent. | Measurement must not import torch or create CUDA contexts on the algorithm's behalf. |
+| `test_reporting_functions_are_public` | Checks the three report functions are exported. | Algorithms import them from `meds_algorithm`. |
+
 ### test_configuration.py
 
 [Source](https://github.com/McDermottHealthAI/meds-algorithm/blob/main/tests/test_configuration.py)
