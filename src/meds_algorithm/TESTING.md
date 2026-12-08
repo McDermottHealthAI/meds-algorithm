@@ -187,6 +187,8 @@ canonical and is rendered in the template documentation rather than copied into 
 | `test_directory_does_not_opt_in_to_provisioning` | Provides a MEDS-DEV checkout under marker expressions that do not opt in. | A configured directory alone must not trigger integration provisioning or downloads. |
 | `test_registration_is_per_profile_and_rejects_escape` | Registers distinct profiles and rejects names escaping the destination. | Keep descriptor registrations separate and confined to the intended directory. |
 | `test_registration_writes_an_unquoted_editable_file_url` | Checks the editable local-repository URL written into MEDS-DEV configuration. | Produce an installable dependency specification without shell quoting embedded in YAML. |
+| `test_meds_dev_capabilities_follow_the_steps_format` | Checks fake MEDS-DEV checkouts without `models/steps.py`, without `{task_criteria_path}`, and with both. | Fail early, with the PR to look for, on a MEDS-DEV revision that cannot run `profile`/`steps` descriptors. |
+| `test_descriptor_check_follows_meds_dev_steps_format` | Runs the shared descriptor check on valid and invalid `profile`/`steps` descriptors, including the retired `commands` format and a blank `display_name`. | Reject descriptors MEDS-DEV's registry would refuse to load. |
 
 ### test_predicates.py
 
