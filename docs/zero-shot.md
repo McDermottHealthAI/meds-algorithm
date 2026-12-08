@@ -166,6 +166,73 @@ change the task. Claim label preservation only after checking the rewrite on the
 Generic, proven rewrites belong in the task library; algorithm-specific assumptions belong in the adapter.
 Materialized algorithms can evaluate the original task on real history plus generated futures.
 
+## Variance-reduced estimates from trajectory summaries (SCOPE)
+
+A materialized algorithm normally turns each sampled future into a 0/1 label and averages them. With 20
+samples, a row's estimate can only be 0, 0.05, 0.10 and so on. SCOPE ([arXiv:2602.03730](https://arxiv.org/abs/2602.03730))
+replaces each 0/1 label with the sum of the model's next-step probabilities of the target event, up to its
+first occurrence in the window. The average estimates the same probability with lower variance, and it
+uses probabilities the model already computed while sampling.
+
+Storing those probabilities for every generated step and code would be far too large. Instead,
+`infer_trajectories` keeps compact, task-independent summaries, declared in the algorithm configuration
+before generation:
+
+- **events**: named code sets, such as `death: [MEDS_DEATH]`. A task's target must be one declared event:
+  SCOPE stops at the first code of the whole set, so per-code sums cannot be recombined afterwards;
+- **horizons** measured from the prediction time, such as 24 h and 48 h;
+- **window-ending events**, such as ICU discharge in "death before ICU discharge".
+
+For each sample, event and boundary, the summary keeps one running sum, so storage is about
+`events x (horizons + window-ending events + 1)` floats per sample, comparable to the generated codes.
+
+```python
+from meds_algorithm.estimators import ScopeCoverage, ScopeEvent, summarize_trajectory, write_scope_summaries
+
+coverage = ScopeCoverage(
+    events=(ScopeEvent("death", ("MEDS_DEATH",)), ScopeEvent("icu_discharge", ("ICU_DISCHARGE",))),
+    horizons_hours=(24.0, 48.0, 720.0),
+    window_end_events=("icu_discharge",),
+)
+token_ids = coverage.token_ids_by_event(vocabulary)  # sum these columns of each step's probabilities
+
+# inside infer_trajectories, once per generated sample
+summary = summarize_trajectory(
+    coverage,
+    event_probabilities=probabilities,  # (steps, events): P(step emits the event | earlier steps)
+    event_hits=hits,                    # (steps, events): the sampled token belongs to the event
+    step_hours=hours,                   # (steps,): time an event at this step would carry
+    covered_hours=math.inf if ended_naturally else generation_horizon_hours,
+)
+write_scope_summaries(staging_dir, coverage, [(subject_id, prediction_time, sample, summary)], shard="0")
+```
+
+In `predict_zero_shot_materialized`, the task adapter maps the task to a `ScopeQuery`. It can still evaluate
+future criteria with ACES on each sample's codes and pass the accepted samples:
+
+```python
+from meds_algorithm.estimators import ScopeQuery, estimate_scope
+
+estimate = estimate_scope(
+    trajectories_dir,
+    ScopeQuery("death", end_events=("icu_discharge",)),
+    index=read_index(index_dir, splits),
+    accepted_samples=accepted,  # optional: samples whose future satisfied the task's criteria
+)
+estimate.ledger(task_steps=adapter_steps, task_exact=True).write(staging_dir)
+```
+
+`estimate_scope` raises when the summaries cannot answer the query: an undeclared event, a horizon off the
+grid, an event not declared as window-ending, or samples that stop before their window closes. It never
+treats such cases as event-free. Opt-in policies (`horizon_policy="floor"`, `unresolved="exclude"`) answer
+anyway and add a ledger step. The predictions also carry the plain Monte Carlo mean (`mc_mean`) from the
+same samples, for comparison.
+
+The estimate is unbiased when whether a step lies in the window is known before the step is sampled:
+horizons from the prediction time and windows ending at a generated event qualify. Windows that start after
+the prediction time, and REACH (which generates with the target suppressed, so its samples depend on the
+task), are not covered by this layout.
+
 ## Adapters are algorithm-specific
 
 Translating an ACES task into an algorithm's query language is algorithm-specific, so it lives with the algorithm, not
