@@ -146,6 +146,13 @@ training. Keep each algorithm's data-access and cluster approval rules in its ow
 
 ## Changes
 
+### 0.4.0a8 (2026-12-08)
+
+- The `meds_dev` tier pins MEDS-DEV `main` (`ec07466`), whose `model.yaml` names a `profile` and gives one
+  command per step (MEDS-DEV PR #380) and accepts an optional `metadata.display_name` (PR #476). The shared
+  descriptor test checks that format and rejects the retired `commands` slots, so algorithms must regenerate or
+  migrate `algorithms/<profile>/model.yaml` (see [Running](docs/running.md#meds-dev)).
+
 ### 0.4.0a7 (2026-11-24)
 
 - `execution=slurm` accepts a released, non-editable installed distribution of the algorithm (e.g. installed from
