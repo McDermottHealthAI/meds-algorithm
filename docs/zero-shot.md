@@ -166,6 +166,125 @@ change the task. Claim label preservation only after checking the rewrite on the
 Generic, proven rewrites belong in the task library; algorithm-specific assumptions belong in the adapter.
 Materialized algorithms can evaluate the original task on real history plus generated futures.
 
+## Variance-reduced estimates from trajectory summaries (SCOPE)
+
+A materialized algorithm normally turns each sampled future into a 0/1 label and averages them. With 20
+samples, a row's estimate can only be 0, 0.05, 0.10 and so on. SCOPE ([arXiv:2602.03730](https://arxiv.org/abs/2602.03730))
+replaces each 0/1 label with the sum of the model's next-step probabilities of the target event, up to its
+first occurrence in the window. The average estimates the same probability with lower variance, and it
+uses probabilities the model already computed while sampling.
+
+Storing those probabilities for every generated step and code would be far too large. Instead,
+`infer_trajectories` keeps compact, task-independent summaries, declared in the algorithm configuration
+before generation:
+
+- **events**: named code sets, such as `death: [MEDS_DEATH]`. A task's target must be one declared event:
+  SCOPE stops at the first code of the whole set, so per-code sums cannot be recombined afterwards;
+- **horizons** measured from the prediction time, such as 24 h and 48 h;
+- **window-ending events**, such as ICU discharge in "death before ICU discharge".
+
+For each sample, event and boundary, the summary keeps one running sum, so storage is about
+`events x (horizons + window-ending events + 1)` floats per sample, comparable to the generated codes.
+
+Events can be written by hand or expanded from the task library's ACES predicates, with ACES's matching
+rules (exact code, `any`, regex search, `or(...)`). Predicates that a code set cannot express (value bounds,
+`and(...)`, unbound `???`) raise:
+
+```python
+from meds_algorithm.estimators import event_from_aces_predicate
+
+death = event_from_aces_predicate("death", predicates, vocabulary)  # code: {regex: "MEDS_DEATH.*"}
+```
+
+```python
+from meds_algorithm.estimators import ScopeCoverage, ScopeEvent, summarize_trajectory, write_scope_summaries
+
+coverage = ScopeCoverage(
+    events=(ScopeEvent("death", ("MEDS_DEATH",)), ScopeEvent("icu_discharge", ("ICU_DISCHARGE",))),
+    horizons_hours=(24.0, 48.0, 720.0),
+    window_end_events=("icu_discharge",),
+)
+token_ids = coverage.token_ids_by_event(vocabulary)  # sum these columns of each step's probabilities
+
+# inside infer_trajectories, once per generated sample
+summary = summarize_trajectory(
+    coverage,
+    event_probabilities=probabilities,  # (steps, events): P(step emits the event | earlier steps)
+    event_hits=hits,                    # (steps, events): the sampled token belongs to the event
+    step_hours=hours,                   # (steps,): time an event at this step would carry
+    covered_hours=math.inf if ended_naturally else generation_horizon_hours,
+)
+write_scope_summaries(staging_dir, coverage, [(subject_id, prediction_time, sample, summary)], shard="0")
+```
+
+### Accumulating inside the sampler
+
+`summarize_trajectory` needs every step's event probabilities on the host. A sampler can instead keep the
+summaries on its own device: the state is fixed-size (samples x events x boundaries) and each step is
+elementwise. Three implementations share one definition:
+
+| | Where it runs | Use it from |
+|---|---|---|
+| `ScopeAccumulator` | numpy, the reference | tests, CPU samplers |
+| `scope_torch.TorchScopeAccumulator` | the sampler's torch device | a Hugging Face `LogitsProcessor` or a custom decoding loop: `update_from_logits(rows, logits, tokens, step_hours)` each step, `finish(covered_hours)` once |
+| `scope_sglang` + `scope_sglang_processor.ScopeLogitProcessor` | SGLang's scheduler | `engine.async_generate(**scope_generate_kwargs(tokens, input_ids=..., max_new_tokens=...))`, then `summarize_sglang_output` per finished request |
+
+```python
+from meds_algorithm.estimators import EventTokenMap, write_scope_summaries_batch
+from meds_algorithm.estimators.scope_torch import TorchScopeAccumulator
+
+tokens = EventTokenMap.from_coverage(coverage, vocabulary)
+accumulator = TorchScopeAccumulator(coverage, rows=len(prompts), device="cuda", tokens=tokens)
+# in the decoding loop, for the rows still running:
+accumulator.update_from_logits(running_rows, logits, sampled_tokens, step_hours)
+# after generation:
+write_scope_summaries_batch(staging_dir, coverage, subject_ids=..., prediction_times=..., sample_indices=...,
+                            batch=accumulator.finish(covered_hours), shard="0")
+```
+
+The logits must be the ones the token is drawn from: temperature 1, no top-k/top-p truncation, no penalties.
+The SGLang processor returns K probabilities per generated token through SGLang's per-token
+`customized_info`, which relies on SGLang internals (checked at revision `ced8def`), and needs
+`ENGINE_FLAGS` (custom processors on, overlap scheduling off). A port to another backend is checked with
+`estimators.testing.assert_accumulator_matches_reference(make_accumulator, to_backend=...)`, which runs
+random batches with rows stopping at different steps through both and compares them.
+
+In `predict_zero_shot_materialized`, the task adapter maps the task to a `ScopeQuery`. It can still evaluate
+future criteria with ACES on each sample's codes and pass the accepted samples. For
+`mortality/in_icu/first_24h` (prediction 24 h after ICU admission, a gap to 48 h with no discharge or
+death, then death before ICU discharge), the label window starts 24 h after the prediction time:
+
+```python
+from meds_algorithm.estimators import ScopeQuery, estimate_scope
+
+estimate = estimate_scope(
+    trajectories_dir,
+    ScopeQuery("death", end_events=("icu_discharge",), start_hours=24.0),
+    index=read_index(index_dir, splits),
+    accepted_samples=accepted,  # samples whose gap had no discharge or death
+)
+estimate.ledger(task_steps=adapter_steps, task_exact=True).write(staging_dir)
+```
+
+A delayed window is answered as the difference of the running sums at its end and its start. That is
+valid only for samples with no target and no window-ending event before the start; the task's gap criterion
+normally rejects the others, and any that remain raise an error. To answer several tasks, open the
+summaries once with `ScopeSummaries.open(trajectories_dir, events=..., index=...)` and call `estimate` per
+query: each event is a separate column, so only the events used are read.
+
+`estimate_scope` raises when the summaries cannot answer the query: an undeclared event, a horizon or start
+off the grid, an event not declared as window-ending, or samples that stop before their window closes. It
+never treats such cases as event-free. Opt-in policies (`horizon_policy="floor"`, `unresolved="exclude"`) answer
+anyway and add a ledger step. The predictions also carry the plain Monte Carlo mean (`mc_mean`) from the
+same samples, for comparison.
+
+The estimate is unbiased when whether a step lies in the window is known before the step is sampled:
+horizons from the prediction time and windows ending at a generated event qualify. This assumes time
+advances through tokens, so a step's time is known before it is sampled. A model that samples each event's
+time jointly with its code (as Delphi does) needs a per-horizon probability, P(next event is the target
+and falls inside the horizon), which this layout does not store yet. REACH generates with the target
+suppressed, so its samples depend on the task; it is not covered either.
+
 ## Adapters are algorithm-specific
 
 Translating an ACES task into an algorithm's query language is algorithm-specific, so it lives with the algorithm, not
