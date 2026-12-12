@@ -690,6 +690,11 @@ class ScopeSummaries:
         requested = None
         if index is not None:
             requested = _align_keys(index.select(keys), schema, keys).unique()
+            # Checked before the semi join: polars 1.0 panics when a semi join keeps no rows.
+            stored = pl.scan_parquet(shards).select(keys).unique().collect()
+            missing = requested.join(stored, on=keys, how="anti")
+            if missing.height:
+                raise ScopeCoverageError(f"{missing.height} requested keys have no SCOPE summaries")
             scan = scan.join(requested.lazy(), on=keys, how="semi")
         frame = scan.collect()
         if frame.select([*keys, SAMPLE_COLUMN]).is_duplicated().any():
@@ -697,10 +702,6 @@ class ScopeSummaries:
                 "SCOPE summaries contain duplicate (subject_id, prediction_time, sample_index) rows"
             )
         present = frame.select(keys).unique()
-        if requested is not None:
-            missing = requested.join(present, on=keys, how="anti")
-            if missing.height:
-                raise ScopeCoverageError(f"{missing.height} requested keys have no SCOPE summaries")
         return cls(
             coverage=coverage, frame=frame, keys=present if requested is None else requested, events=names
         )

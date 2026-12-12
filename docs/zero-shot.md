@@ -210,8 +210,8 @@ token_ids = coverage.token_ids_by_event(vocabulary)  # sum these columns of each
 summary = summarize_trajectory(
     coverage,
     event_probabilities=probabilities,  # (steps, events): P(step emits the event | earlier steps)
-    event_hits=hits,                    # (steps, events): the sampled token belongs to the event
-    step_hours=hours,                   # (steps,): time an event at this step would carry
+    event_hits=hits,  # (steps, events): the sampled token belongs to the event
+    step_hours=hours,  # (steps,): time an event at this step would carry
     covered_hours=math.inf if ended_naturally else generation_horizon_hours,
 )
 write_scope_summaries(staging_dir, coverage, [(subject_id, prediction_time, sample, summary)], shard="0")
@@ -238,8 +238,15 @@ accumulator = TorchScopeAccumulator(coverage, rows=len(prompts), device="cuda", 
 # in the decoding loop, for the rows still running:
 accumulator.update_from_logits(running_rows, logits, sampled_tokens, step_hours)
 # after generation:
-write_scope_summaries_batch(staging_dir, coverage, subject_ids=..., prediction_times=..., sample_indices=...,
-                            batch=accumulator.finish(covered_hours), shard="0")
+write_scope_summaries_batch(
+    staging_dir,
+    coverage,
+    subject_ids=...,
+    prediction_times=...,
+    sample_indices=...,
+    batch=accumulator.finish(covered_hours),
+    shard="0",
+)
 ```
 
 The logits must be the ones the token is drawn from: temperature 1, no top-k/top-p truncation, no penalties.
