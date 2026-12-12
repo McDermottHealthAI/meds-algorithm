@@ -96,9 +96,10 @@ architectures, objectives, payload layouts and task translators remain algorithm
 `CONTRACT.md` is the only normative document. Template documentation renders it from the installed
 package. Algorithm `SPEC.md` files point to it; algorithm implementation reports record local decisions.
 
-MEDS-DEV's upstream interface still uses `model.yaml`, `src/MEDS_DEV/models`, `meds-dev-model`,
-`model=`, and `{model_initialization_dir}`. Registration translates the local `algorithms/<profile>/`
-layout into that interface; these upstream names are not part of this package's rename.
+MEDS-DEV's upstream interface still uses `model.yaml`, `src/MEDS_DEV/models`, `meds-dev-model` and
+`model=`. Its `model.yaml` names one of this package's profiles and gives one command per step of it.
+Registration copies the local `algorithms/<profile>/model.yaml` into that interface; these upstream names are
+not part of this package's rename.
 
 ## Publication, provenance and measurement
 
@@ -144,6 +145,13 @@ MEDS-DEV provisioning requires explicit `-m meds_dev` or `-m real_data` selectio
 training. Keep each algorithm's data-access and cluster approval rules in its own repository.
 
 ## Changes
+
+### 0.4.0a8 (2026-12-08)
+
+- The `meds_dev` tier pins MEDS-DEV `main` (`ec07466`), whose `model.yaml` names a `profile` and gives one
+  command per step (MEDS-DEV PR #380) and accepts an optional `metadata.display_name` (PR #476). The shared
+  descriptor test checks that format and rejects the retired `commands` slots, so algorithms must regenerate or
+  migrate `algorithms/<profile>/model.yaml` (see [Running](docs/running.md#meds-dev)).
 
 ### 0.4.0a7 (2026-11-24)
 

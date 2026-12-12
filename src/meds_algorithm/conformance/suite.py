@@ -87,9 +87,20 @@ class AlgorithmConformanceTests:
         descriptor = yaml.safe_load(
             (algorithm_case.root / "algorithms" / profile / "model.yaml").read_text(encoding="utf-8")
         )
-        assert set(descriptor) == {"metadata", "commands"}
-        assert "supervised" in descriptor["commands"]
-        assert descriptor["commands"]["supervised"]["predict"]
+        # MEDS-DEV's `profile`/`steps` format (MEDS_DEV.models.steps): every step of the profile but the
+        # optional preprocess_data, each a non-empty command; `commands` is the retired format.
+        keys = {"metadata", "profile", "steps"}
+        assert keys <= set(descriptor) <= keys | {"python"}
+        assert descriptor["profile"] == profile
+        lifecycle = [step.value for step in ALGORITHM_PROFILES[profile]]
+        steps = descriptor["steps"]
+        assert set(steps) <= set(lifecycle), f"steps outside profile {profile}: {set(steps) - set(lifecycle)}"
+        assert set(lifecycle) - {"preprocess_data"} <= set(steps)
+        assert all(isinstance(command, str) and command.strip() for command in steps.values())
+        metadata = descriptor["metadata"]
+        assert metadata["description"] and metadata["contacts"]
+        if "display_name" in metadata:
+            assert isinstance(metadata["display_name"], str) and metadata["display_name"].strip()
 
     def test_slurm_dry_run_is_non_mutating(self, algorithm_case: AlgorithmCase, profile):
         root = algorithm_case.root

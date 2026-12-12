@@ -24,8 +24,9 @@ This is an intentional naming change, with no old-name aliases:
 Set the new `algorithm_class` answer explicitly for acronyms, such as `RETAIN`. Update imports, scripts,
 SLURM environment variables (`MEDS_ALGORITHM_*`), lockfiles and persisted invocation descriptions together.
 Serialization records concrete class identifiers; old JSON envelopes require an explicit migration.
-MEDS-DEV still owns `model.yaml`, its `models/` directory, `meds-dev-model`, `model=`, and
-`{model_initialization_dir}`. Those upstream names are intentionally unchanged.
+MEDS-DEV still owns `model.yaml`, its `models/` directory, `meds-dev-model` and `model=`. Those upstream
+names are intentionally unchanged. Its `model.yaml` now lists the profile's `steps` instead of the
+`commands` slots (`{model_initialization_dir}` is gone); see [Running](running.md#meds-dev).
 
 ## From older single-profile repositories
 
