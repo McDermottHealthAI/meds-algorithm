@@ -146,6 +146,18 @@ training. Keep each algorithm's data-access and cluster approval rules in its ow
 
 ## Changes
 
+### 0.4.0a9 (2026-12-15)
+
+- Add `meds_algorithm.estimators` (optional extras `scope` and `scope-torch`): the SCOPE zero-shot estimator
+  ([arXiv 2602.03730](https://arxiv.org/abs/2602.03730)), which gives lower-variance estimates than plain Monte Carlo
+  from the same generated futures (PR #27). `infer_trajectories` stays task-independent: algorithms declare a
+  `ScopeCoverage` before generation, accumulate compact per-sample summaries during decoding (`ScopeAccumulator`,
+  `scope_torch.TorchScopeAccumulator`, and an SGLang `ScopeLogitProcessor` tested with fake requests only), and
+  `estimate_scope` answers each task window from them. ACES predicates are expanded over the vocabulary
+  (`event_from_aces_predicate`); value bounds, `and(...)` and undeclared events are rejected, never treated as
+  probability 0. CONTRACT sections 3.1, 4 and 9 and [Zero-shot](docs/zero-shot.md) describe the summaries and
+  when the estimate is unbiased.
+
 ### 0.4.0a8 (2026-12-08)
 
 - The `meds_dev` tier pins MEDS-DEV `main` (`ec07466`), whose `model.yaml` names a `profile` and gives one
