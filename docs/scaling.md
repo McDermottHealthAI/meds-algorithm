@@ -128,8 +128,8 @@ instead of fitting them, and narrows the prediction at `target_budget`. The firs
 suggests a few runs from `prior`; later rounds sweep sizes at each budget until the isoFLOP minima are bracketed.
 Under a fixed schedule each run is one isoFLOP point, so a ladder needs more runs than with an anytime schedule.
 
-Budget runs need not checkpoint (Curiosity's do not), so give each job the time to finish. Use
-`python -m scale_ladder`; the scale-ladder package's `scale-ladder` script is not usable yet.
+Budget runs need not checkpoint (Curiosity's do not), so give each job the time to finish.
+`python -m scale_ladder` always works; the `scale-ladder` command does too from mmcdermott/scale-ladder#3 on.
 
 [Curiosity](implemented-algorithms.md) implements the interface: `configs/scaling/base.yaml` in its repository is
 a base configuration and `studies/curiosity.yaml` in scale-ladder a study.

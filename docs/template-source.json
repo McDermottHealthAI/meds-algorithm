@@ -1,9 +1,9 @@
 {
-  "revision": "3cf2969d7c15a78e4bf43994ed2121e0aea8ba65",
+  "revision": "d228849e9d9333f516937fb4a12a4e71b27bc973",
   "files": {
-    "RELEASING.md": "9e454e07cfb128f45009eeabc689e39dd0ba7ad4fb6605f06e034a695f9c3764",
-    "TESTING.md": "8d2807417ef0d5c7bd299d2323e67bd65a63d6600b8e761a05ee30b6daf13d92",
+    "RELEASING.md": "a12b68829a1a870d1bf8a21af749960c3b33e679b70d1b79840f5e991ef07362",
+    "TESTING.md": "6f4c4b8663a134eb92fdb87af83beb2e1827f9946c4fd754864612b7d779eeaa",
     "template/RELEASING.md.jinja": "b01983b0cd1bb9f548d8cd6e893fbde4d0229f6caf3f6c9643e5efd4a4f6cea3",
-    "template/docs/TESTING.md": "7259c80d9b8f40d9d801fd1e45389c012a2a86f3979e3c34aa1623abb0afeb74"
+    "template/docs/TESTING.md": "bfb2295d885339e54bee6c83fed87c5a2ac7b447aac7213cb8da7cf5de5b97a6"
   }
 }
