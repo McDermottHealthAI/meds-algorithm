@@ -147,7 +147,7 @@ training. Keep each algorithm's data-access and cluster approval rules in its ow
 
 ## Changes
 
-### Unreleased
+### 0.4.0a10 (2026-12-15)
 
 - Optional scaling interface (`meds_algorithm.scaling`): an algorithm whose config extends `ScalableNNConfig`
   states its parameter count (preferably non-embedding), training FLOPs per token, the dataset values those need
