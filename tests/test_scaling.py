@@ -169,6 +169,7 @@ def test_training_curve_check_catches_short_and_diverged_runs(tmp_path):
 
 def test_scaling_interface_check(tmp_path):
     assert_scaling_interface(ToyTransformer(), tmp_path)
+    assert ToyTransformer().with_data(tmp_path) == ToyTransformer()  # the default: no dataset dependence
 
     @dataclass(frozen=True, kw_only=True)
     class ForgetsShape(ToyTransformer):

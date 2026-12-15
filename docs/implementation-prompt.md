@@ -155,6 +155,9 @@ and minimums); call super().validate() for inherited
 constraints. Test that the settings actually control construction/training. See the installed architecture
 guide for units, extension examples and scaling ownership. Keep cohort selection upstream; record actual
 parameter counts and consumed data separately rather than inferring them from capacity or a data fraction.
+Only if the user asks for scaling-study support, extend ScalableNNConfig instead (installed architecture guide,
+"Scaling studies"): non-embedding n_params, FLOPs per token including the output projection, with_data for
+dataset values, and a train_flops_budget pretrain that writes scaling/run.json through TrainingCurve.
 Use inherited additional_predicates_file for dataset-specific feature additions when needed. Read the
 runner-resolved request.predicates_file in preprocessing; do not override base definitions, merge again,
 or change task predicates. Preserve temporal isolation and use the same configuration across steps.

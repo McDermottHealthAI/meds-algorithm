@@ -250,8 +250,9 @@ algorithm opts in by extending `ScalableNNConfig` (a child of `NNConfig`) and im
 | Member | Meaning |
 |---|---|
 | `SCHEDULES` | Class attribute: schedules the algorithm can train to a FLOP budget; the first is the default. `inv_sqrt`, `constant_ema` and `anytime` are anytime schedules (every evaluation is a finished model) |
-| `n_params()` | Parameters of the network the config trains; document whether embeddings count |
-| `train_flops_per_token(context)` | Training FLOPs, forward and backward, per token at a context length |
+| `n_params()` | Parameters of the network the config trains; preferably non-embedding parameters (Kaplan et al. 2020), which give cleaner laws at small sizes where embeddings are a large share |
+| `train_flops_per_token(context)` | Training FLOPs, forward and backward, per token at a context length; count all compute, including the output projection, which dominates small models with large vocabularies |
+| `with_data(prepared_data_dir)` | The config completed with dataset-dependent values the counts need (e.g. the vocabulary size), read from a `preprocess_data` artifact; the default returns the config unchanged |
 | `training_context` | Context length of a budget run |
 | `shape`, `with_shape(hidden, layers)` | The architecture as two labels a tool tabulates and hands back unchanged |
 | `config_for_params(n, **options)` | The algorithm's own rule for an architecture of about `n` parameters |
@@ -261,13 +262,14 @@ Setting `train_flops_budget` makes pretraining a *budget run*: train for that ma
 `budget_evaluations` times (`evaluation_steps` spaces them: log-spaced for anytime schedules, even
 otherwise), and record each evaluation's cumulative FLOPs with `TrainingCurve`, which writes
 `scaling/run.json` into the pretrained artifact. Under a fixed schedule only the last evaluation is a
-budget, so it must land within 2% of `train_flops_budget`. The training data consumed follows from FLOPs
+budget, so it must land within 2% of `train_flops_budget`. See [Scaling studies](https://meds-algorithm.readthedocs.io/en/latest/scaling/)
+for the whole workflow. The training data consumed follows from FLOPs
 and FLOPs per token, so no data size is declared. Data *selection* stays upstream (below).
 
 ```python
 from meds_algorithm.scaling import TrainingCurve, budget_steps, evaluation_steps
 
-config = MyConfig.from_file("budget.yaml")  # train_flops_budget: 1.0e17, schedule: cosine
+config = MyConfig.from_file("budget.yaml").with_data(request.data.directory)  # train_flops_budget: 1.0e17
 flops_per_step = config.train_flops_per_token() * tokens_per_step
 total = budget_steps(config.train_flops_budget, flops_per_step)
 curve = TrainingCurve(config, seed=seed)

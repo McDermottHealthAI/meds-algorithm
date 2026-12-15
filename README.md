@@ -150,8 +150,9 @@ training. Keep each algorithm's data-access and cluster approval rules in its ow
 ### Unreleased
 
 - Optional scaling interface (`meds_algorithm.scaling`): an algorithm whose config extends `ScalableNNConfig`
-  states its parameter count, training FLOPs per token, its rule for an architecture of a given size and the
-  schedules it can train to a FLOP budget. A budget run (`train_flops_budget`) writes its tuning-loss curve to
+  states its parameter count (preferably non-embedding), training FLOPs per token, the dataset values those need
+  (`with_data(prepared_data_dir)`), its rule for an architecture of a given size and the schedules it can train
+  to a FLOP budget. A budget run (`train_flops_budget`) writes its tuning-loss curve to
   `scaling/run.json` in the pretrained artifact (`TrainingCurve`), in scale-ladder's family-neutral format, so
   scaling tools can draw isoFLOP curves and plan runs. The shared suite gains
   `test_scaling_interface_is_consistent` (skipped unless a configuration is scalable);

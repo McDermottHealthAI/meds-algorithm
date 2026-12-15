@@ -3,8 +3,12 @@
 A neural algorithm opts in by extending ``ScalableNNConfig`` instead of ``NNConfig``. Its configuration
 then states, as functions of itself:
 
-* ``n_params()``: the model size every fit uses;
-* ``train_flops_per_token(context)``: training FLOPs (forward and backward) per token at a context length;
+* ``n_params()``: the model size every fit uses, preferably non-embedding parameters (Kaplan et al. 2020:
+  cleaner laws at small sizes, where embeddings are a large share);
+* ``train_flops_per_token(context)``: training FLOPs (forward and backward) per token at a context length,
+  counting all compute, including the output projection;
+* ``with_data(prepared_data_dir)``: the configuration completed with what the counts need from the dataset
+  (e.g. its vocabulary size), read from a ``preprocess_data`` artifact;
 * ``shape``, ``with_shape(hidden, layers)``: the architecture as two labels a scaling tool can tabulate
   and hand back unchanged;
 * ``config_for_params(n, **options)``: the algorithm's own rule for an architecture of about ``n``
@@ -51,8 +55,8 @@ class ScalableNNConfig(NNConfig):
     ``budget_evaluations`` is how many tuning evaluations a budget run records, the last at the end.
 
     Subclasses set ``SCHEDULES`` and implement the methods below; ``validate()`` overrides must call
-    ``super().validate()``. Document whether ``n_params`` counts embeddings and how FLOPs are counted,
-    and test ``n_params`` against the instantiated network.
+    ``super().validate()``. Document which parameters ``n_params`` counts and how FLOPs are counted, and
+    test both against the instantiated network.
     """
 
     SCHEDULES: ClassVar[tuple[str, ...]] = ()
@@ -63,8 +67,14 @@ class ScalableNNConfig(NNConfig):
 
     # ---- implemented by the algorithm
     def n_params(self) -> int:
-        """Parameters of the network this configuration trains."""
+        """Parameters of the network this configuration trains (preferably non-embedding)."""
         raise NotImplementedError
+
+    def with_data(self, prepared_data_dir: Path | str) -> ScalableNNConfig:
+        """This configuration completed with the dataset-dependent values the counts need (a vocabulary
+        size, say), read from a ``preprocess_data`` artifact. Scaling tools call it before planning runs;
+        the default is for counts that depend on the configuration alone."""
+        return self
 
     def train_flops_per_token(self, context: int | None = None) -> float:
         """Training FLOPs (forward and backward) per token at ``context`` (None: ``training_context``)."""

@@ -90,6 +90,8 @@ nav:
       - Catalogue tests: catalogue-testing.md
   - Zero-shot algorithms:
       - Zero-shot in practice: zero-shot.md
+  - Scaling studies:
+      - Scaling studies: scaling.md
   - Reference:
       - Specification (normative): reference/spec.md
       - Manifest fields: reference/manifest.md
