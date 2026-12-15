@@ -413,6 +413,11 @@ MUST document and test how these settings control the actual architecture/traini
 override `validate()` MUST call `super().validate()` to preserve inherited constraints. Reference dimensions
 and architecture-specific settings belong in the concrete algorithm configuration.
 The shared configuration does not select training cohorts or implement a scaling-law experiment runner.
+Neural algorithms MAY extend `ScalableNNConfig` (`meds_algorithm.scaling`) to support external scaling
+studies. Such a configuration MUST report its parameter count and training FLOPs per token, map a target
+parameter count to an architecture, and declare the schedules it can train to a FLOP budget. When
+`train_flops_budget` is set, pretraining MUST train for that budget under the declared schedule without
+early stopping and MUST write `scaling/run.json` in the pretrained artifact through `TrainingCurve`.
 
 `AlgorithmRepository` is the sole dispatcher and delegates all execution to `StepRunner`. There is no
 mapping-based `Command` execution interface or legacy repository dispatcher. Fitted artifact inputs

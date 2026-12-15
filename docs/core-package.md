@@ -10,6 +10,8 @@ The `latest` documentation follows core `main`; generated algorithms use their p
 the [neural configuration and scaling guide](reference/architecture.md#neural-network-configuration-and-scaling-experiments)
 shows a concrete subclass, YAML settings and a capacity sweep. It also explains why data-subset selection
 belongs upstream and which measurements an algorithm must report for a later scaling-law analysis.
+Algorithms that opt in to [scaling studies](scaling.md) extend `ScalableNNConfig` instead, so tools such as
+scale-ladder can size, cost and train them to a FLOP budget.
 The template keeps this example in the core guide rather than maintaining a second specification.
 
 Family-specific sharing belongs in one algorithm-family repository with multiple profiles and shared internal

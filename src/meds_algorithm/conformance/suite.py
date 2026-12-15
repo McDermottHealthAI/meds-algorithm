@@ -13,17 +13,19 @@ import yaml
 
 from meds_algorithm import ALGORITHM_PROFILES, read_manifest
 from meds_algorithm.integrations.meds_dev import register
+from meds_algorithm.scaling import ScalableNNConfig
 
 from . import meds_dev as integration
 from .assertions import assert_prediction_keys, read_predictions
 from .cases import AlgorithmCase
 from .end_to_end import assert_profile_run
 from .reports import assert_implementation_report
+from .scaling import assert_scaling_interface
 from .temporal import assert_chance_level, build_null_world_dataset
 
 
 class AlgorithmConformanceTests:
-    """Nine shared acceptance checks, executed against the downstream algorithm."""
+    """Ten shared acceptance checks, executed against the downstream algorithm."""
 
     @pytest.fixture
     def completed_profile(self, algorithm_case: AlgorithmCase, profile):
@@ -51,6 +53,16 @@ class AlgorithmConformanceTests:
         for index, config in enumerate(algorithm_case.configurations):
             path = config.save(tmp_path / f"config-{index}.json")
             assert type(config).load(path) == config
+
+    def test_scaling_interface_is_consistent(self, algorithm_case: AlgorithmCase, tmp_path):
+        """Optional interface: only configurations extending ScalableNNConfig are checked."""
+        scalable = [c for c in algorithm_case.configurations if isinstance(c, ScalableNNConfig)]
+        if not scalable:
+            pytest.skip("no ScalableNNConfig among the configurations: the scaling interface is optional")
+        for index, config in enumerate(scalable):
+            directory = tmp_path / str(index)
+            directory.mkdir()
+            assert_scaling_interface(config, directory)
 
     def test_end_to_end(self, algorithm_case: AlgorithmCase, completed_profile, tmp_path):
         result = algorithm_case.run_e2e(tmp_path / "run", profile=completed_profile, seed=0)
