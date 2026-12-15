@@ -60,20 +60,76 @@ Check a small real budget run in your own tests with
 
 ## 3. Run a ladder
 
-With scale-ladder, a study names the configuration class, a base config with the settings every run shares,
-and a prepared-data artifact for `with_data`:
+A ladder is a loop: a scaling tool plans runs from the runs finished so far, you train them, and it plans again.
+The commands below use scale-ladder's `meds_algorithm` family and work for any algorithm implementing the
+interface; `my-algorithm` is the algorithm's command and `my_algorithm.config:MyConfig` its configuration class.
+
+**Environment.** scale-ladder imports the configuration class by name, so install both in one environment:
+
+```bash
+uv pip install -e /path/to/my-algorithm -e /path/to/scale-ladder
+```
+
+**Prepared data, once.** Every ladder run pretrains from the same `preprocess_data` artifact, which also gives
+`with_data` its dataset values. Core checks fitted *algorithm* inputs against the step's configuration, not
+prepared data, so runs with other shapes, learning rates and budgets can share it.
+
+```bash
+my-algorithm preprocess_data --profile <profile> external_meds_dir=$MEDS output_data_dir=$RUNS/data
+```
+
+**Base configuration.** A values file with every setting the runs share; each suggested run adds its shape,
+`learning_rate`, `train_flops_budget` and `schedule`. Size the work per optimizer step for the *smallest* budget:
+a run takes `train_flops_budget / (train_flops_per_token() x tokens per step)` steps, so a large batch can leave
+the cheapest runs only a handful of steps (and, under a fixed schedule, more than 2% from their budget, where they
+are not used). Aim for a few hundred steps for the smallest model at the smallest budget.
+
+**Study file.** Paths are relative to the study file; `runs` must match where suggested runs write (`<out>/runs/<name>`):
 
 ```yaml
+title: My algorithm scaling ladder
 family:
   name: meds_algorithm
   config: "my_algorithm.config:MyConfig"
   base_config: base.yaml
-  prepared_data: /runs/my-dataset/data   # a preprocess_data artifact
-runs: [/runs/ladder/*]                   # run directories holding pretrained/scaling/run.json
+  prepared_data: /runs/my-dataset/data        # the preprocess_data artifact
+runs: [/runs/ladder/runs/*]                   # <run>/pretrained/scaling/run.json
+out: /runs/ladder
+target_budget: 1.4e22                         # the budget to predict the optimal size at
+context: 8192                                 # the base configuration's training_context
+run_budgets: [1.0e15, 1.0e16, 1.0e17]         # budgets of the runs it may suggest
+reference: plain
 options:
-  plain: {schedule: cosine}
+  plain: {schedule: cosine}                   # one of the algorithm's SCHEDULES
+shape: {}                                     # options for config_for_params
+prior: {n_star_at: [1.0e15, 1.0e5], exponent: 0.7, lr_at_ref: 1.0e-3, lr_ref_params: 1.0e6, lr_exponent: 0.25}
+launch:
+  command: "my-algorithm pretrain --profile <profile> input_data_dir=/runs/my-dataset/data output_pretrained_algorithm_dir={out}/pretrained seed={seed} config_file={config}"
 ```
 
-`python -m scale_ladder study.yaml --write-configs` reads the runs, fits, and writes each suggested run as a
-config file for `pretrain`'s `config_file=`. [Curiosity](implemented-algorithms.md) implements the interface
-(`studies/curiosity.yaml` in scale-ladder).
+`prior` is used only until the runs supply their own fits: a guess of the optimal size at one budget, its growth
+exponent, and a learning rate at a reference size.
+
+**Each round.** Plan, then train every suggested run:
+
+```bash
+rm -rf /runs/ladder/suggested_configs          # files of earlier rounds would be launched again
+python -m scale_ladder study.yaml --write-configs
+# /runs/ladder/report.html: prediction at the target, checks, figures
+# /runs/ladder/suggestions.csv and suggested_configs/*.yaml: the next runs
+for f in /runs/ladder/suggested_configs/*.yaml; do
+  sbatch --gres=gpu:1 --wrap "$(head -1 "$f" | cut -c3-)"   # line 1 of each file is its pretrain command
+done
+```
+
+When the jobs finish, run the round again: scale-ladder reads every finished run, reports problems (non-finite or
+diverging losses, runs far from their budget, counts that disagree with the base configuration and prepared data)
+instead of fitting them, and narrows the prediction at `target_budget`. The first round has no runs to fit and
+suggests a few runs from `prior`; later rounds sweep sizes at each budget until the isoFLOP minima are bracketed.
+Under a fixed schedule each run is one isoFLOP point, so a ladder needs more runs than with an anytime schedule.
+
+Budget runs need not checkpoint (Curiosity's do not), so give each job the time to finish. Use
+`python -m scale_ladder`; the scale-ladder package's `scale-ladder` script is not usable yet.
+
+[Curiosity](implemented-algorithms.md) implements the interface: `configs/scaling/base.yaml` in its repository is
+a base configuration and `studies/curiosity.yaml` in scale-ladder a study.
