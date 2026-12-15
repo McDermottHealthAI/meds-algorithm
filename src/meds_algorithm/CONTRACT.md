@@ -172,6 +172,12 @@ the generated future. Its ledger then lists only the sampling approximation. A d
 task to its query language, and its ledger lists every reduction. Intermediate payloads are
 implementation-defined, as in section 4.
 
+A trajectories artifact MAY also carry **estimator summaries**: task-independent statistics computed while
+generating, such as the per-step event probabilities that SCOPE needs (section 9, "Embeddings and
+trajectories"). They let prediction use variance-reduced estimators without the pretrained algorithm and
+without storing one probability per generated step and code. Their coverage is fixed before generation, so
+`infer_trajectories` still never receives the task and still records `semantics_digest: null`.
+
 **Relaxations.** Most zero-shot algorithms cannot answer an arbitrary ACES task exactly; they answer a related
 question their query language can express. Every zero-shot run MUST therefore publish `relaxations.yaml`
 (`meds_algorithm.RelaxationLedger`) in a task-conditioned artifact. Three fields are required:
@@ -373,6 +379,7 @@ hand-maintained specification.
 | `AlgorithmRepository` | Profile-to-concrete-class association; fresh instance per dispatch, no duplicate step registry. |
 | `StepRunner` | Validate, call compatibility hook, stage/measure algorithm work, validate predictions, attach optional truth, save configuration/request and publish. Returns a typed artifact. |
 | `TaskSpec`, `RelaxationLedger` | Bind task-conditioned predictions and record semantic approximations. |
+| `meds_algorithm.estimators` (optional, `scope` extra) | SCOPE coverage (events expandable from ACES predicates), summaries written by `infer_trajectories` (offline, or accumulated online by `ScopeAccumulator` and its torch and SGLang ports), and `ScopeSummaries` / `estimate_scope` for materialized prediction. |
 
 Concrete algorithm methods MUST write payloads only to the staging destination supplied by the runner and
 return `PayloadMetadata`. The runner alone writes `manifest.yaml`, `config.json`, `request.json` and
@@ -496,6 +503,15 @@ termination/truncation rules, code mapping, and generating-algorithm identity. R
 requested window cannot be answered by the artifact, or explicitly record the approximation; do not
 silently treat ungenerated time as event-free. An embedding artifact cannot substitute for trajectories.
 
+Estimator summaries in a trajectories artifact MUST declare their coverage in the payload before any
+prediction reads them: the estimator, the event definitions (named code sets), the horizons and their anchor
+(the prediction time), the events allowed to end a window, and a digest of that declaration. Coverage comes
+from the algorithm configuration, never from a task. Per sample, they MUST record how far the sample is
+complete (`inf` for a naturally ended record), so a window that generation did not reach is detected rather
+than read as event-free. A summary-only artifact (no generated codes) is allowed; it cannot evaluate
+criteria on the future, so a task with such criteria MUST then fail. `meds_algorithm.estimators` provides
+an optional SCOPE layout (`ScopeCoverage`, `summarize_trajectory`, `write_scope_summaries`).
+
 ### Zero-shot and predict-only
 
 `PredictZeroShotDirect` validates `TaskSpec`, translates the task to supported algorithm queries, runs the
@@ -505,6 +521,14 @@ relaxation ledger. Internal encode/infer/decode methods are not extra CLI stages
 `PredictZeroShotMaterialized` validates task and trajectory coverage, evaluates each requested task on
 real history plus the generated futures, and aggregates. Keep the future artifact unchanged. Tasks
 with the same key set can reuse it only when horizon and generation semantics also match.
+
+It MAY combine estimator summaries instead of, or as well as, evaluating the label on generated codes. It
+MUST fail when the task needs an event, horizon or window-ending event outside the declared coverage, unless
+it applies a declared approximation (for example, the nearest shorter horizon) and records it in
+`relaxations.yaml`. It MUST NOT treat an undeclared event as having probability zero. Samples rejected by
+future criteria, or excluded because their window was not reached, are recorded in the ledger. Publish the
+coverage digest and the answered query with the predictions. `estimate_scope` implements these checks for
+the SCOPE layout.
 
 `PredictOnly` is a lifecycle, not a algorithm family: preprocess then predict. Fixed weights/coefficients
 must be supplied and identified. In-context learners explicitly declare context selection and can read
