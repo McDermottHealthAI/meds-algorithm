@@ -39,6 +39,7 @@ from .data.index import read_index, split_files
 from .data.labels import read_context_labels
 from .evaluation.predictions import attach_ground_truth, check_decoded
 from .runner import AlgorithmRepository, StepRunner
+from .scaling import ScalableNNConfig
 from .tasks.spec import RelaxationLedger, TaskSpec
 from .version import CONTRACT_VERSION
 
@@ -69,6 +70,7 @@ __all__ = [
     "ProbeAlgorithm",
     "ProbeAlgorithmArtifact",
     "RelaxationLedger",
+    "ScalableNNConfig",
     "StepRunner",
     "StepSpec",
     "SupervisedAlgorithm",

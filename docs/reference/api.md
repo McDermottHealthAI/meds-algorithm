@@ -17,6 +17,7 @@ There is no generated compatibility package.
 | `tasks.spec` | Task identity and relaxation ledgers |
 | `evaluation.predictions` | Keyed probabilities and post-score truth attachment |
 | `integrations.meds_dev` | Per-profile registration |
+| `scaling` | Optional `ScalableNNConfig` and budget-run curves for scaling studies |
 | `conformance` | Reusable assertions, synthetic fixtures and explicitly selected integration tests |
 
 See the [architecture and UML](architecture.md) for profile inheritance and request/artifact types.
