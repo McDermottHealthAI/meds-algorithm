@@ -38,7 +38,8 @@ names are intentionally unchanged. Its `model.yaml` now lists the profile's `ste
    distinct profile methods, sharing cohesive components where their semantics really match.
 4. Update every invocation, manifest producer, output argument, test adapter and SLURM stage selection.
 5. Move the MEDS-DEV descriptor to `algorithms/<profile>/model.yaml`; add one for each declared profile.
-   Register them independently using `--profile`; the registered name is `<name>__<profile>`.
+   Register them independently using `--profile`; each is registered at `<name>/<profile>/`, the
+   MEDS-DEV model `<name>/<profile>` (earlier releases used `<name>__<profile>`).
 6. Supply explicit split lists for inference and prediction. Supervised/fine-tuned prediction receives `input_data_dir`; probe prediction receives
    `input_embeddings_dir`. Scoring and inference use `external_index_dir`, not the training-label argument.
 7. Replace the global `IS_STUB` boolean with `STUB_PROFILES`. Run the acceptance suite for every profile.

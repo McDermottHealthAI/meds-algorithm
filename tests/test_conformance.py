@@ -243,7 +243,7 @@ def test_shared_meds_dev_orchestration_validates_real_artifacts(tmp_path, pipeli
     )
     check = suite.AlgorithmConformanceTests()
     check.test_meds_dev_runs_algorithm_yaml(case, "supervised", tmp_path / "meds-dev", tmp_path)
-    assert calls[0][1:] == ["model=registered", "example=true"]
+    assert calls[0][1:] == ["model=example/supervised", "example=true"]
     (predictions / "predictions.parquet").unlink()
     with pytest.raises(FileNotFoundError, match="No prediction parquet"):
         check.test_meds_dev_runs_algorithm_yaml(case, "supervised", tmp_path / "meds-dev", tmp_path)

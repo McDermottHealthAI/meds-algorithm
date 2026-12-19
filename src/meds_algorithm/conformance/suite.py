@@ -12,7 +12,7 @@ import pytest
 import yaml
 
 from meds_algorithm import ALGORITHM_PROFILES, read_manifest
-from meds_algorithm.integrations.meds_dev import register
+from meds_algorithm.integrations.meds_dev import model_name, register
 from meds_algorithm.scaling import ScalableNNConfig
 
 from . import meds_dev as integration
@@ -150,7 +150,11 @@ class AlgorithmConformanceTests:
         assert (registered / "model.yaml").is_file()
         prepared = algorithm_case.prepare_meds_dev_run(meds_dev, tmp_path, profile=completed_profile)
         integration.run(
-            [integration.venv_bin(meds_dev) / "meds-dev-model", f"model={registered.name}", *prepared.args],
+            [
+                integration.venv_bin(meds_dev) / "meds-dev-model",
+                f"model={model_name(algorithm_case.name, completed_profile)}",
+                *prepared.args,
+            ],
             timeout=integration.RUN_TIMEOUT,
         )
         self.assert_predictions(prepared.predictions_dir, prepared.labels_dir, prepared.splits)
