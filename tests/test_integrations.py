@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from meds_algorithm.conformance import meds_dev
-from meds_algorithm.integrations.meds_dev import register
+from meds_algorithm.integrations.meds_dev import GENERATED, model_name, register
 
 
 @pytest.mark.parametrize(
@@ -27,8 +27,9 @@ def test_registration_is_per_profile_and_rejects_escape(tmp_path):
     with pytest.raises(ValueError):
         register(algorithm, dev, "../escape", "probe")
     target = register(algorithm, dev, "family", "probe")
-    assert target.name == "family__probe"
-    assert str(algorithm) in (target / "requirements.txt").read_text()
+    assert target == (dev / "src/MEDS_DEV/models/family/probe").resolve()
+    assert model_name("family", "probe") == "family/probe"
+    assert algorithm.resolve().as_uri() in (target / "requirements.txt").read_text()
 
 
 def test_registration_writes_an_unquoted_editable_file_url(tmp_path):
@@ -43,6 +44,83 @@ def test_registration_writes_an_unquoted_editable_file_url(tmp_path):
     lines = (target / "requirements.txt").read_text().splitlines()
     assert lines == ["numpy", f"-e {algorithm.resolve().as_uri()}"]
     assert "%20" in lines[1] and '"' not in lines[1]
+
+
+def _algorithm(root, profiles=("probe", "finetune"), version='version = "1.2.0"'):
+    for profile in profiles:
+        (root / "algorithms" / profile).mkdir(parents=True)
+        (root / "algorithms" / profile / "model.yaml").write_text(
+            "metadata:\n"
+            "  display_name: My algorithm\n"
+            "  description: What it does.\n"
+            "  links: [https://example.org/paper]\n"
+            f"profile: {profile}\n"
+        )
+    (root / "requirements.txt").write_text("numpy\n-e .\n")
+    (root / "pyproject.toml").write_text(f'[project]\nname = "meds-algorithm-mine"\n{version}\n')
+    return root
+
+
+def _models(root):
+    (root / "src/MEDS_DEV/models").mkdir(parents=True)
+    return root / "src/MEDS_DEV/models"
+
+
+def test_profiles_share_one_folder_with_a_readme_listing_them(tmp_path):
+    algorithm = _algorithm(tmp_path / "algorithm")
+    models = _models(tmp_path / "dev")
+    register(algorithm, tmp_path / "dev", "mine", "probe")
+    finetune = register(algorithm, tmp_path / "dev", "mine", "finetune")
+    assert sorted(p.name for p in (models / "mine").iterdir()) == ["README.md", "finetune", "probe"]
+    family = (models / "mine/README.md").read_text()
+    assert "[`mine/finetune`](finetune/)" in family and "[`mine/probe`](probe/)" in family
+    readme = (finetune / "README.md").read_text()
+    assert readme.startswith(GENERATED)
+    assert (
+        "# My algorithm" in readme and "What it does." in readme and "<https://example.org/paper>" in readme
+    )
+    assert "editable mode" in readme
+
+
+def test_pin_installs_the_released_package(tmp_path):
+    algorithm = _algorithm(tmp_path / "algorithm")
+    _models(tmp_path / "dev")
+    target = register(algorithm, tmp_path / "dev", "mine", "probe", pin=True)
+    assert (target / "requirements.txt").read_text() == "numpy\nmeds-algorithm-mine==1.2.0\n"
+    assert "`meds-algorithm-mine==1.2.0`" in (target / "README.md").read_text()
+    other = register(algorithm, tmp_path / "dev", "mine", "finetune", pin="1.3.0")
+    assert "meds-algorithm-mine==1.3.0" in (other / "requirements.txt").read_text()
+
+
+def test_pin_needs_a_version(tmp_path):
+    algorithm = _algorithm(tmp_path / "algorithm", version='dynamic = ["version"]')
+    _models(tmp_path / "dev")
+    with pytest.raises(ValueError, match="give the released version"):
+        register(algorithm, tmp_path / "dev", "mine", "probe", pin=True)
+    assert (
+        "==2.0"
+        in (
+            register(algorithm, tmp_path / "dev", "mine", "probe", pin="2.0") / "requirements.txt"
+        ).read_text()
+    )
+
+
+def test_hand_written_readmes_are_kept(tmp_path):
+    algorithm = _algorithm(tmp_path / "algorithm")
+    models = _models(tmp_path / "dev")
+    (models / "mine").mkdir()
+    (models / "mine/README.md").write_text("# Mine, by hand\n")
+    register(algorithm, tmp_path / "dev", "mine", "probe")
+    assert (models / "mine/README.md").read_text() == "# Mine, by hand\n"
+
+
+def test_profiles_cannot_go_inside_a_single_model(tmp_path):
+    algorithm = _algorithm(tmp_path / "algorithm")
+    models = _models(tmp_path / "dev")
+    (models / "mine").mkdir()
+    (models / "mine/model.yaml").write_text("profile: supervised\n")
+    with pytest.raises(FileExistsError, match="is a model itself"):
+        register(algorithm, tmp_path / "dev", "mine", "probe")
 
 
 def _checkout(root, steps=None):

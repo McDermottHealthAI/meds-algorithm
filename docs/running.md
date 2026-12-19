@@ -93,9 +93,21 @@ Register a completed repository with MEDS-DEV by copying its descriptor into a M
 uv run meds-algorithm-add-to-meds-dev --meds-dev /path/to/MEDS-DEV --name my_algorithm --profile probe
 ```
 
-This registers `algorithms/probe/model.yaml` as `my_algorithm__probe`. Register each desired profile separately.
+This registers `algorithms/probe/model.yaml` at `src/MEDS_DEV/models/my_algorithm/probe/`, the MEDS-DEV
+model `my_algorithm/probe`. Register each desired profile separately: profiles share the
+`my_algorithm/` folder, one subfolder each, and `my_algorithm/README.md` lists them. Each subfolder gets a
+starter `README.md` from the descriptor's `metadata`; edit it, and remove its first line so that
+registering again keeps your version.
 
-Run a registered profile in one call: `meds-dev-model model=my_algorithm__probe dataset_name=<name>
+`requirements.txt` installs your checkout in editable mode, which only works on your machine. To propose
+the model to MEDS-DEV, release the package first, then register with `--pin`: it installs
+`<project name>==<version>` (the version from `pyproject.toml`, or `--pin <version>`) instead.
+
+```bash
+uv run meds-algorithm-add-to-meds-dev --meds-dev /path/to/MEDS-DEV --name my_algorithm --profile probe --pin
+```
+
+Run a registered profile in one call: `meds-dev-model model=my_algorithm/probe dataset_name=<name>
 dataset_dir=<MEDS dir> task_name=<task> labels_dir=<labels> output_dir=<run dir>`, plus
 `predicates_path=<file>` when its commands use `{predicates_path}`.
 

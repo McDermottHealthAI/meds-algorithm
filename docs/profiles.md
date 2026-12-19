@@ -52,8 +52,9 @@ uv run meds-algorithm-add-to-meds-dev \
 ```
 
 Replace `/path/to/MEDS-DEV` with your checkout. Registration copies
-`algorithms/probe/model.yaml` into MEDS-DEV under `my-algorithm__probe`.
-Here `--name my-algorithm` chooses the registration name; it does not rename the executable.
+`algorithms/probe/model.yaml` into MEDS-DEV at `src/MEDS_DEV/models/my-algorithm/probe/`, the MEDS-DEV
+model `my-algorithm/probe`; each registered profile is a separate model in the same folder.
+Here `--name my-algorithm` chooses that folder's name; it does not rename the executable.
 For SLURM, select the profile with `PROFILE=probe`; see [Running an algorithm](running.md)
 for input paths, dry runs and execution settings.
 

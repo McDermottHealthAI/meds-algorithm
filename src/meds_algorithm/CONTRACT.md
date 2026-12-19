@@ -292,7 +292,7 @@ portable pass/fail thresholds.
   (`description`, `contacts`, and optionally `display_name`, the name shown instead of the registered key,
   unique across MEDS-DEV models), `profile: <profile>`, and `steps` with one command per step of the profile
   (`preprocess_data` may be omitted). Each command selects its profile. Registration uses
-  `<algorithm-name>__<profile>` so separate descriptors coexist in MEDS-DEV.
+  `<algorithm-name>/<profile>/` so separate descriptors coexist in MEDS-DEV, one model per profile.
 - `tests/test_end_to_end.py` MUST execute each declared profile independently and validate final
   prediction keys, schema, manifests, and resource blocks. A stub MAY skip explicitly during initial
   implementation; a completed port MUST have zero stub skips.
@@ -303,7 +303,9 @@ portable pass/fail thresholds.
   return the canaries. `fitted_codes` MUST report every code the algorithm fitted a population statistic for,
   read from its artifacts.
 - `meds-algorithm-add-to-meds-dev` (`meds_algorithm.integrations.meds_dev.register`) installs `algorithms/<profile>/model.yaml` and
-  `requirements.txt`, with the repository as an editable requirement, into a MEDS-DEV checkout. A
+  `requirements.txt`, with the repository as an editable requirement (or, with `--pin`, the released
+  `<project name>==<version>`), and a starter `README.md` into a MEDS-DEV checkout at
+  `src/MEDS_DEV/models/<algorithm-name>/<profile>/`. A
   top-level `predicates.yaml` is copied as well when the repository has one. MEDS-DEV's own dataset
   predicates remain the default (section 2.3).
 - `slurm/submit.sh --dry-run` MUST print the algorithm-profile submission without mutation. `slurm/submit.sh`
