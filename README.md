@@ -147,6 +147,15 @@ training. Keep each algorithm's data-access and cluster approval rules in its ow
 
 ## Changes
 
+### 0.4.0a11 (2026-12-19)
+
+- `meds-algorithm-add-to-meds-dev` registers a profile at `src/MEDS_DEV/models/<name>/<profile>/`, the MEDS-DEV
+  model `<name>/<profile>` (`integrations.meds_dev.model_name`), instead of `<name>__<profile>/`: an
+  algorithm's profiles share one folder, as MEDS-DEV's own models do. `--pin [VERSION]` installs the released
+  package (`<project name>==<version>`) instead of the editable checkout, so the folder can go into a pull
+  request to MEDS-DEV. Each profile gets a starter `README.md` from its descriptor's metadata and
+  `<name>/README.md` lists the profiles; a README whose marker line was removed is kept.
+
 ### 0.4.0a10 (2026-12-15)
 
 - Optional scaling interface (`meds_algorithm.scaling`): an algorithm whose config extends `ScalableNNConfig`
